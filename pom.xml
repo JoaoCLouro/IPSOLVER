@@ -19,7 +19,7 @@
 
 
     <build>
-        <sourceDirectory>${project.basedir}/src</sourceDirectory>
+        <sourceDirectory>${project.basedir}/src/main/java</sourceDirectory>
     </build>
 
 </project>
