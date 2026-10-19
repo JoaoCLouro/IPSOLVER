@@ -3,10 +3,8 @@ from http import client as HTTPClient
 
 
 class Connection:
-    """_summary_
-    """
-    
-    
+    """_summary_"""
+
     @staticmethod
     def establish_ollama() -> HTTPClient.HTTPConnection:
         """
@@ -16,7 +14,7 @@ class Connection:
         """
         h = HTTPClient.HTTPConnection("localhost", 7869)
         return h
-    
+
     @staticmethod
     def establish_sandbox() -> HTTPClient.HTTPConnection:
         """
@@ -27,7 +25,7 @@ class Connection:
         """
         h = HTTPClient.HTTPConnection("localhost", 7868)
         return h
-    
+
     @staticmethod
     def close(connection: HTTPClient.HTTPConnection):
         """
@@ -37,9 +35,11 @@ class Connection:
             connection (HTTPClient.HTTPConnection): The HTTP connection to close.
         """
         connection.close()
-    
-    @staticmethod    
-    def send_request(connection: HTTPClient.HTTPConnection, url: str, request: str) -> str:
+
+    @staticmethod
+    def send_request(
+        connection: HTTPClient.HTTPConnection, url: str, request: str
+    ) -> str:
         """
         Sends a POST request to the specified URL using the provided HTTP connection and request body.
 
@@ -66,29 +66,29 @@ class Connection:
         """
         match status_code:
             case HTTPStatus.BAD_REQUEST:
-                #TODO
+                # TODO
                 pass
             case HTTPStatus.UNAUTHORIZED:
-                #TODO
+                # TODO
                 pass
             case HTTPStatus.FORBIDDEN:
-                #TODO
+                # TODO
                 pass
             case HTTPStatus.NOT_FOUND:
-                #TODO
+                # TODO
                 pass
             case HTTPStatus.INTERNAL_SERVER_ERROR:
-                #TODO
+                # TODO
                 pass
             case HTTPStatus.BAD_GATEWAY:
-                #TODO
+                # TODO
                 pass
             case HTTPStatus.SERVICE_UNAVAILABLE:
-                #TODO
+                # TODO
                 pass
             case HTTPStatus.GATEWAY_TIMEOUT:
-                #TODO
+                # TODO
                 pass
             case _:
-                #TODO
+                # TODO
                 pass

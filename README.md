@@ -42,8 +42,13 @@ The following sections explain a each container a bit deeper.
 ruff check   # Lint all files in the current directory.
 ruff format  # Format all files in the current directory.
 ```
+- Activating pre-commit hooks is available (run once on setup)
 
+```bash
+pre-commit install
+```
 
+Any commit fails if the pre-commit hooks fail.
 
 # Original task / Enunciado (PT):
 
