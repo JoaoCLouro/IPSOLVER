@@ -38,6 +38,11 @@ The following sections explain a each container a bit deeper.
 
 - This project uses the default python linting rules of [Ruff](https://docs.astral.sh/ruff/)
 
+```bash
+ruff check   # Lint all files in the current directory.
+ruff format  # Format all files in the current directory.
+```
+
 
 
 # Original task / Enunciado (PT):
