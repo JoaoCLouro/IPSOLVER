@@ -32,8 +32,15 @@ The following sections explain a each container a bit deeper.
 
 ---
 
+# Techstack and Notes
 
-## Original task (PT):
+- [uv package manager](https://docs.astral.sh/uv/)
+
+- This project uses the default python linting rules of [Ruff](https://docs.astral.sh/ruff/)
+
+
+
+# Original task / Enunciado (PT):
 
 Desenvolver uma harness reutilizável para apoiar a criação e evolução de projetos de software. A solução deve permitir configurar novos projetos e automatizar práticas de engenharia de software. Em particular, a harness deve apoiar um agente de desenvolvimento, tal como Cursor, Claude, Codex ou OpenCode. O enunciado é deliberadamente aberto: cada grupo deve definir o seu contexto, arquitetura e tecnologias, justificando as escolhas.
 

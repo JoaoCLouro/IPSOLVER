@@ -7,7 +7,9 @@ authors = [
     { name = "JoaoCLouro", email = "joaocarrilholouro@gmail.com" }
 ]
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "ruff>=0.17.1",
+]
 
 [project.scripts]
 ipsolver = "ipsolver:main"
