@@ -1,6 +1,6 @@
 import pytest
 
-from ipsolver.connection import Connection
+from l1_connection_shell.connection import Connection
 
 
 def test_establish_ollama():
