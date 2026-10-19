@@ -1,10 +1,10 @@
 [project]
 name = "ipsolver"
 version = "0.1.0"
-description = "Add your description here"
+description = "Simple harness to automate software development tasks"
 readme = "README.md"
 authors = [
-    { name = "babma04", email = "joaocarrilholouro@gmail.com" }
+    { name = "JoaoCLouro", email = "joaocarrilholouro@gmail.com" }
 ]
 requires-python = ">=3.14"
 dependencies = []
