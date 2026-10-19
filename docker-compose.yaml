@@ -88,6 +88,9 @@ services:
       target: sandbox
     # File struct ownership setter
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+    ports:
+      # Maps local host port 7868 to the sandbox server port 8000 on the container
+      - "127.0.0.1:7868:8000"
     mem_limit: 2g
     cpus: 2
     pids_limit: 256
