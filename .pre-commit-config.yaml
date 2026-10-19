@@ -8,3 +8,12 @@ repos:
         language: script
         types: [file]
         pass_filenames: true
+        
+      - id: testing
+        name: Test Runner
+        description: Runs the test suite to ensure code correctness
+        entry: ./scripts/test.sh
+        language: script
+        types: [file]
+        pass_filenames: true
+    
