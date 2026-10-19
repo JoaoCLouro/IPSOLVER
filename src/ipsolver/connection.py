@@ -27,16 +27,6 @@ class Connection:
         return h
 
     @staticmethod
-    def close(connection: HTTPClient.HTTPConnection):
-        """
-        Closes the given HTTP connection.
-
-        Args:
-            connection (HTTPClient.HTTPConnection): The HTTP connection to close.
-        """
-        connection.close()
-
-    @staticmethod
     def send_request(
         connection: HTTPClient.HTTPConnection, url: str, request: str
     ) -> str:
