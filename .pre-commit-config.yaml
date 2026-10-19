@@ -1,0 +1,10 @@
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-linting
+        name: Check linting and format
+        description: Checks default python ruff linting rules and formats files for consistency
+        entry: ./scripts/ruff.sh
+        language: script
+        types: [file]
+        pass_filenames: true
