@@ -4,8 +4,12 @@ target/
 !**/src/app.Harness.main/**/target/
 !**/src/test/**/target/
 .kotlin
+
+.idea/
+.ruff_cache/
 .pytest_cache
 __pycache__/
+.venv/
 
 ### IntelliJ IDEA ###
 .idea/

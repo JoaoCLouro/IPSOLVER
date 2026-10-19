@@ -6,5 +6,3 @@ ruff check --fix
 
 # rewrites files for consistent visual formatting
 ruff format
-
-pytest tests/ -v
