@@ -1,5 +1,6 @@
-target/
 .git/
 workspace/
 .gitignore
 .env
+.venv
+__pycache__
