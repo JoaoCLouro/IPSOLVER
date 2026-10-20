@@ -1,7 +1,10 @@
 from http import HTTPStatus
 from http import client as HTTPClient
 
-"""_summary_"""
+"""
+Establishes connections to the Ollama and sandbox servers.
+Provides functions to send requests through these connections.
+"""
 
 
 def establish_ollama() -> HTTPClient.HTTPConnection:
@@ -37,7 +40,7 @@ def send_request(
         request (str): The request body.
 
     Returns:
-        str: The response from the server.
+        tuple[str, HTTPStatus, str]: The response from the server, the status code, and its message.
     """
     connection.request("POST", url, body=request)
     response = connection.getresponse()
