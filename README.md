@@ -66,7 +66,7 @@ O caráter open-ended é intencional: permite explorar problemas, ferramentas e 
 - análise estática, regras de qualidade e mecanismos de diagnóstico;
 - documentação de utilização, arquitetura, limitações e decisões técnicas.
 
---- 
+---
 
 João Louro
 

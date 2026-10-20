@@ -26,7 +26,7 @@ USER harness
 WORKDIR /data
 ENTRYPOINT ["/opt/venv/bin/ipsolver"]
 # Might need to be changed later
-CMD ["harness"] 
+CMD ["harness"]
 
 
 FROM base AS sandbox
