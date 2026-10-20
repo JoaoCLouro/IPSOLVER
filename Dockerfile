@@ -45,6 +45,7 @@ RUN UV_PROJECT_ENVIRONMENT=/opt/venv \
  && echo 'x: int = 1' > /tmp/warmup.py \
  && /opt/venv/bin/pyright /tmp/warmup.py \
  && rm /tmp/warmup.py \
+ && mkdir -p /opt/pyright-cache \
  && chmod -R a+rX /opt/venv /opt/pyright-cache
 # Above adds executable permissions recursively and read permissions for all users to the virtual environment and pyright cache directories
 
