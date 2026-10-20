@@ -1,7 +1,7 @@
 name: ipsolver
 
 services:
-  # CP'ed from https://github.com/mythrantic/ollama-docker/blob/main/docker-compose.yml
+  # Inspired by https://github.com/mythrantic/ollama-docker/blob/main/docker-compose.yml
   ollama:
     container_name: ollama
     # Set fixed to be shared through development
@@ -26,6 +26,7 @@ services:
       - OLLAMA_CONTEXT_LENGTH=8192
     mem_limit: 8g # Changeable
     networks:
+      - default
       - llm
 
   puller:
@@ -40,7 +41,6 @@ services:
         condition: service_healthy
     restart: "no"
     networks:
-      - default
       - llm
 
   app:
@@ -65,7 +65,7 @@ services:
         condition: service_completed_successfully
       sandbox:
         condition: service_healthy
-    # Network access def
+    # Network access definition
     networks:
       - llm
       - exec
@@ -88,9 +88,6 @@ services:
       target: sandbox
     # File struct ownership setter
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
-    ports:
-      # Maps local host port 7868 to the sandbox server port 8000 on the container
-      - "127.0.0.1:7868:8000"
     mem_limit: 2g
     cpus: 2
     pids_limit: 256
@@ -104,7 +101,7 @@ services:
       - ./workspace:/workspace
     working_dir: /workspace
     environment:
-      - HOME=/workspace/.home
+      - HOME=/tmp
     networks:
       - exec
     read_only: true
