@@ -35,6 +35,7 @@ The following sections explain a each container a bit deeper.
 # Techstack and Notes
 
 - [uv package manager](https://docs.astral.sh/uv/)
+    * **ALL CLI COMMANDS REQUIRE `uv` TO `run` THEM**
 
 - This project uses the default python linting rules of [Ruff](https://docs.astral.sh/ruff/)
 
