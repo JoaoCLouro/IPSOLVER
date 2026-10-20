@@ -18,13 +18,19 @@ The following sections explain a each container a bit deeper.
 
 ### Harness
 
+This application.
+
 ---
 
 ### Ollama
 
+The LLM server.
+
 ---
 
 ### Sandbox
+
+An isolated runtime environment for the agent, separated from the host.
 
 ---
 
@@ -36,6 +42,10 @@ The following sections explain a each container a bit deeper.
 
 - [uv package manager](https://docs.astral.sh/uv/)
     * **ALL CLI COMMANDS REQUIRE `uv` TO `run` THEM**
+
+```bash
+uv sync # install all dependencies
+```
 
 - This project uses the default python linting rules of [Ruff](https://docs.astral.sh/ruff/)
 
@@ -51,6 +61,17 @@ uv run pre-commit install
 ```
 
 Any commit fails if the pre-commit hooks fail.
+
+## Quick Setup
+
+### Docker
+
+```bash
+docker compose up -d # starts local environment (Ollama, Sandbox, and App)
+uv run pytest -v # tests
+docker compose down # stop environment
+```
+
 
 # Original task / Enunciado (PT):
 
