@@ -2,4 +2,4 @@
 set -e
 
 # Enough for now
-pytest tests/ -v
+uv run pytest tests/ -v
