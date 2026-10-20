@@ -39,6 +39,8 @@ def send_request(
     Returns:
         str: The response from the server.
     """
-    connection.request("POST", url, body=request)
+    connection.request(
+        "POST", url, body=request, headers={"Content-Type": "application/json"}
+    )
     response = connection.getresponse()
     return (response.read().decode(), HTTPStatus(response.status), response.reason)
