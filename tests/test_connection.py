@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock, Mock
 
-from ipsolver.l1_connection_shell.provider import Provider, QueryError
+from ipsolver.l1_connection_shell.provider import Provider, QueryError, QueryResult
 
 
 def test_establish_ollama():
@@ -81,12 +81,98 @@ def test_provider_query_error():
     )
 
 
+def test_error_inspection():
+    # Create a QueryResult with an error
+    error_result = QueryResult("", 404, "Not Found")
+    assert error_result.is_error() is True
+    assert error_result.inspect_err() == "QueryError 404: Not Found"
+
+    # Create a QueryResult without an error
+    success_result = QueryResult("Success", 200, "OK")
+    assert success_result.is_error() is False
+    assert success_result.inspect_err() == ""
+
+
+def test_query_result_unwrap():
+    # Test unwrap on a successful QueryResult
+    success_result = QueryResult("Success", 200, "OK")
+    assert success_result.unwrap() == "Success"
+
+    # Test unwrap on an error QueryResult
+    error_result = QueryResult("", 500, "Internal Server Error")
+    try:
+        error_result.unwrap()
+        assert False, "Expected QueryError was not raised."
+    except QueryError as e:
+        assert str(e) == "QueryError 500: Internal Server Error"
+
+
+def test_query_result_map():
+    # Test map on a successful QueryResult
+    success_result = QueryResult("Success", 200, "OK")
+    mapped_success_result = success_result.map(lambda x: x + " Modified")
+    assert mapped_success_result.is_error() is False
+    assert mapped_success_result.unwrap() == "Success Modified"
+
+    # Test map on an error QueryResult
+    error_result = QueryResult("", 400, "Bad Request")
+    mapped_error_result = error_result.map(lambda x: x + " Modified")
+    assert mapped_error_result.is_error() is True
+    assert mapped_error_result.inspect_err() == "QueryError 400: Bad Request"
+
+
+def test_query_result_map_err():
+    # Test map_err on an error QueryResult
+    error_result = QueryResult("", 400, "Bad Request")
+    mapped_error_result = error_result.map_err(
+        lambda e: QueryError(e.error_code + 1, "Modified Error")
+    )
+    assert mapped_error_result.is_error() is True
+    assert mapped_error_result.inspect_err() == "QueryError 401: Modified Error"
+
+    # Test map_err on a successful QueryResult
+    success_result = QueryResult("Success", 200, "OK")
+    mapped_success_result = success_result.map_err(
+        lambda e: QueryError(e.error_code + 1, "Modified Error")
+    )
+    assert mapped_success_result.is_error() is False
+    assert mapped_success_result.unwrap() == "Success"
+
+
+def test_query_result_is_ok():
+    # Test is_ok on a successful QueryResult
+    success_result = QueryResult("Success", 200, "OK")
+    assert success_result.is_ok() is True
+
+    # Test is_ok on an error QueryResult
+    error_result = QueryResult("", 400, "Bad Request")
+    assert error_result.is_ok() is False
+
+
+def test_query_result_or_else():
+    # Test or_else on a successful QueryResult
+    success_result = QueryResult("Success", 200, "OK")
+    or_else_result = success_result.or_else(lambda e: QueryResult("Default", 200, "OK"))
+    assert or_else_result.unwrap() == "Success"
+
+    # Test or_else on an error QueryResult
+    error_result = QueryResult("", 400, "Bad Request")
+    or_else_result = error_result.or_else(lambda e: QueryResult("Default", 200, "OK"))
+    assert or_else_result.unwrap() == "Default"
+
+
 def main():
     test_establish_ollama()
     test_establish_sandbox()
     test_send_request()
     test_provider_query_succeeds()
     test_provider_query_error()
+    test_error_inspection()
+    test_query_result_unwrap()
+    test_query_result_map()
+    test_query_result_map_err()
+    test_query_result_is_ok()
+    test_query_result_or_else()
 
 
 if __name__ == "__main__":

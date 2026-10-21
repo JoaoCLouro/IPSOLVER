@@ -27,6 +27,7 @@ from typing import Any
         - API:
             - __init__(result: Any, error: QueryError): Initializes the query result with a result and an optional error.
             - unwrap() -> Any | QueryError: Returns the result if no error occurred, or raises the error if it did.
+            - or_else(fn: Callable[[QueryError], QueryResult]) -> QueryResult: Returns the current result if no error occurred, or applies a function to the error and returns the result.
             - is_ok() -> bool: Checks if the query result is OK (i.e., no error occurred).
             - is_error() -> bool: Checks if the query result contains an error.
             - map(func: Callable[[Any], Any]) -> QueryResult: Applies a function to the result if no error occurred.
@@ -35,7 +36,6 @@ from typing import Any
         - Custom exception class for handling query errors.
         - API:
             - __init__(error_code: int, reason: str): Initializes the error with a specific error code and reason.
-            - inspect_err() -> str: Returns a string representation of the error for inspection.
             - is_client_error() -> bool: Checks if the error is a client-side error (HTTP status code 4xx).
             - is_server_error() -> bool: Checks if the error is a server-side error (HTTP status code 5xx).
 
@@ -62,15 +62,6 @@ class QueryError(Exception):
         self.reason = reason
         # super() enables raising the exception with the custom message
         super().__init__(f"QueryError {error_code}: {reason}")
-
-    def inspect_err(self) -> str:
-        """
-        Returns a string representation of the error for inspection.
-
-        Returns:
-            str: A string describing the error code and reason.
-        """
-        return f"QueryError {self.error_code}: {self.reason}"
 
     def is_client_error(self) -> bool:
         """
@@ -118,6 +109,20 @@ class QueryResult:
             raise self.error
         return self.result
 
+    def or_else(self, fn: Callable[[QueryError], QueryResult]) -> QueryResult:
+        """
+        Returns the current QueryResult if no error occurred, or applies a function to the error and returns the result.
+
+        Args:
+            fn (callable): A function that takes a QueryError and returns a QueryResult.
+
+        Returns:
+            QueryResult: The current QueryResult if no error occurred, or the result of applying the function to the error.
+        """
+        if self.error is None:
+            return self
+        return fn(self.error)
+
     def is_ok(self) -> bool:
         """
         Checks if the query result is OK (i.e., no error occurred).
@@ -148,7 +153,7 @@ class QueryResult:
         """
         if self.error is not None:
             return self
-        return QueryResult(func(self.result), 0, "")
+        return QueryResult(func(self.result), HTTPStatus.OK.value, "")
 
     def map_err(self, func: Callable[[QueryError], QueryError]) -> QueryResult:
         """
@@ -164,6 +169,17 @@ class QueryResult:
             return self
         new_error = func(self.error)
         return QueryResult(self.result, new_error.error_code, new_error.reason)
+
+    def inspect_err(self) -> str:
+        """
+        Returns a string representation of the error for inspection.
+
+        Returns:
+            str: A string describing the error, or an empty string if no error occurred.
+        """
+        if self.error is not None:
+            return f"QueryError {self.error.error_code}: {self.error.reason}"
+        return ""
 
 
 class Provider:
