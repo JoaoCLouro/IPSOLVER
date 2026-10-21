@@ -1,4 +1,5 @@
 import enum
+from collections.abc import Callable
 from http import HTTPStatus
 from http import client as HTTPClient
 from typing import Any
@@ -8,6 +9,36 @@ from typing import Any
     Provides classes and methods to establish connections, send requests, and handle responses
     for both local and cloud-based services as well as a sandbox environment.
     The module includes error handling and result unwrapping for query responses.
+
+    Usable classes:
+
+    - Provider:
+        - Establishes connections to local or cloud services and sends queries.
+        - API:
+            - __init__(type: str): Initializes the provider with a specified connection type.
+            - query(url: str, request: str) -> QueryResult: Sends a query to the service and returns the result.
+    - SandBox:
+        - Establishes a connection to a sandbox environment and sends queries.
+        - API:
+            - __init__(): Initializes the sandbox provider.
+            - query(url: str, request: str) -> QueryResult: Sends a query to the sandbox and returns the result.
+    - QueryResult:
+        - Encapsulates the result of a query, including any errors that may have occurred.
+        - API:
+            - __init__(result: Any, error: QueryError): Initializes the query result with a result and an optional error.
+            - unwrap() -> Any | QueryError: Returns the result if no error occurred, or raises the error if it did.
+            - is_ok() -> bool: Checks if the query result is OK (i.e., no error occurred).
+            - is_error() -> bool: Checks if the query result contains an error.
+            - map(func: Callable[[Any], Any]) -> QueryResult: Applies a function to the result if no error occurred.
+            - map_err(func: Callable[[QueryError], QueryError]) -> QueryResult: Applies a function to the error if an error occurred.
+    - QueryError:
+        - Custom exception class for handling query errors.
+        - API:
+            - __init__(error_code: int, reason: str): Initializes the error with a specific error code and reason.
+            - inspect_err() -> str: Returns a string representation of the error for inspection.
+            - is_client_error() -> bool: Checks if the error is a client-side error (HTTP status code 4xx).
+            - is_server_error() -> bool: Checks if the error is a server-side error (HTTP status code 5xx).
+
 """
 
 
@@ -22,14 +53,53 @@ class ConnectionType(enum.Enum):
 
 
 class QueryError(Exception):
+    """
+    Custom exception class for handling query errors.
+    """
+
     def __init__(self, error_code: int, reason: str):
         self.error_code = error_code
         self.reason = reason
         # super() enables raising the exception with the custom message
         super().__init__(f"QueryError {error_code}: {reason}")
 
+    def inspect_err(self) -> str:
+        """
+        Returns a string representation of the error for inspection.
+
+        Returns:
+            str: A string describing the error code and reason.
+        """
+        return f"QueryError {self.error_code}: {self.reason}"
+
+    def is_client_error(self) -> bool:
+        """
+        Checks if the error is a client-side error (HTTP status code 4xx).
+
+        Returns:
+            bool: True if the error is a client-side error, False otherwise.
+        """
+        return 400 <= self.error_code < 500
+
+    def is_server_error(self) -> bool:
+        """
+        Checks if the error is a server-side error (HTTP status code 5xx).
+
+        Returns:
+            bool: True if the error is a server-side error, False otherwise.
+        """
+        return 500 <= self.error_code < 600
+
 
 class QueryResult:
+    """
+    A class representing the result of a query.
+
+    Attributes:
+        result (Any): The result of the query.
+        error (QueryError): The error that occurred during the query, if any.
+    """
+
     def __init__(self, result: Any, error: int, reason: str):
         self.result = result
         self.error = QueryError(error, reason) if error != HTTPStatus.OK.value else None
@@ -48,8 +118,59 @@ class QueryResult:
             raise self.error
         return self.result
 
+    def is_ok(self) -> bool:
+        """
+        Checks if the query result is OK (i.e., no error occurred).
+
+        Returns:
+            bool: True if the query was successful, False otherwise.
+        """
+        return self.error is None
+
+    def is_error(self) -> bool:
+        """
+        Checks if the query result contains an error.
+
+        Returns:
+            bool: True if an error occurred during the query, False otherwise.
+        """
+        return self.error is not None
+
+    def map(self, func: Callable[[Any], Any]) -> QueryResult:
+        """
+        Applies a function to the result of the query if no error occurred.
+
+        Args:
+            func (callable): A function to apply to the result.
+
+        Returns:
+            QueryResult: A new QueryResult with the function applied to the result, or the original error.
+        """
+        if self.error is not None:
+            return self
+        return QueryResult(func(self.result), 0, "")
+
+    def map_err(self, func: Callable[[QueryError], QueryError]) -> QueryResult:
+        """
+        Applies a function to the error of the query if an error occurred.
+
+        Args:
+            func (callable): A function to apply to the error.
+
+        Returns:
+            QueryResult: A new QueryResult with the function applied to the error, or the original result.
+        """
+        if self.error is None:
+            return self
+        new_error = func(self.error)
+        return QueryResult(self.result, new_error.error_code, new_error.reason)
+
 
 class Provider:
+    """
+    A class to manage connections to different types of services (local or cloud) and send queries.
+    """
+
     def __init__(self, type: str):
         if type in LOCAL_ALIASES:
             self.connection = self._establish_ollama()
@@ -133,6 +254,10 @@ class Provider:
 
 
 class SandBox(Provider):
+    """
+    A class to manage connections to a sandbox environment and send queries.
+    """
+
     def __init__(self):
         self.connection = Provider._establish_sandbox()
         self.type = ConnectionType.SANDBOX
