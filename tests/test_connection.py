@@ -41,9 +41,9 @@ def test_send_request():
 
 def test_provider_query_succeeds():
     # Mock the _send_request method to return a predefined response
-    Provider._send_request = MagicMock(
+    Provider._send_request = MagicMock(  # type: ignore
         return_value=('{"response": "success"}', 200, "OK")
-    )  # type: ignore
+    )
 
     provider = Provider("local")  # Assuming "local" is a valid type for LLM
     url = "/test"
@@ -56,9 +56,9 @@ def test_provider_query_succeeds():
 
     assert result == '{"response": "success"}'
 
-    Provider._send_request.assert_called_once_with(
+    Provider._send_request.assert_called_once_with(  # type: ignore
         provider.connection, url, request_body
-    )  # type: ignore
+    )
 
 
 def test_provider_query_error():
@@ -76,9 +76,9 @@ def test_provider_query_error():
         assert isinstance(e, QueryError), f"Expected QueryError, got {type(e)}"
         assert str(e) == "QueryError 500: Internal Server Error"
 
-    Provider._send_request.assert_called_once_with(
+    Provider._send_request.assert_called_once_with(  # type: ignore
         provider.connection, url, request_body
-    )  # type: ignore
+    )
 
 
 def main():
