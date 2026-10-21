@@ -85,12 +85,12 @@ def test_error_inspection():
     # Create a QueryResult with an error
     error_result = QueryResult("", 404, "Not Found")
     assert error_result.is_error() is True
-    assert error_result.inspect_err() == "QueryError 404: Not Found"
+    assert error_result.inspect_err(lambda e: str(e)) == "QueryError 404: Not Found"
 
     # Create a QueryResult without an error
     success_result = QueryResult("Success", 200, "OK")
     assert success_result.is_error() is False
-    assert success_result.inspect_err() == ""
+    assert success_result.inspect_err(lambda e: str(e)) == None
 
 
 def test_query_result_unwrap():
@@ -118,7 +118,10 @@ def test_query_result_map():
     error_result = QueryResult("", 400, "Bad Request")
     mapped_error_result = error_result.map(lambda x: x + " Modified")
     assert mapped_error_result.is_error() is True
-    assert mapped_error_result.inspect_err() == "QueryError 400: Bad Request"
+    assert (
+        mapped_error_result.inspect_err(lambda e: str(e))
+        == "QueryError 400: Bad Request"
+    )
 
 
 def test_query_result_map_err():
@@ -128,7 +131,10 @@ def test_query_result_map_err():
         lambda e: QueryError(e.error_code + 1, "Modified Error")
     )
     assert mapped_error_result.is_error() is True
-    assert mapped_error_result.inspect_err() == "QueryError 401: Modified Error"
+    assert (
+        mapped_error_result.inspect_err(lambda e: str(e))
+        == "QueryError 401: Modified Error"
+    )
 
     # Test map_err on a successful QueryResult
     success_result = QueryResult("Success", 200, "OK")

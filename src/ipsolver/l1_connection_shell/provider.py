@@ -32,6 +32,7 @@ from typing import Any
             - is_error() -> bool: Checks if the query result contains an error.
             - map(func: Callable[[Any], Any]) -> QueryResult: Applies a function to the result if no error occurred.
             - map_err(func: Callable[[QueryError], QueryError]) -> QueryResult: Applies a function to the error if an error occurred.
+            - inspect_err(fn: Callable[[QueryError], Any]) -> Any: Applies a function to the error for inspection purposes.
     - QueryError:
         - Custom exception class for handling query errors.
         - API:
@@ -170,16 +171,19 @@ class QueryResult:
         new_error = func(self.error)
         return QueryResult(self.result, new_error.error_code, new_error.reason)
 
-    def inspect_err(self) -> str:
+    def inspect_err(self, fn: Callable[[QueryError], Any]) -> Any:
         """
-        Returns a string representation of the error for inspection.
+        Applies a function to the error for inspection purposes.
+
+        Args:
+            fn (callable): A function to apply to the error.
 
         Returns:
-            str: A string describing the error, or an empty string if no error occurred.
+            Any: The result of applying the function to the error, or an empty string if no error occurred.
         """
         if self.error is not None:
-            return f"QueryError {self.error.error_code}: {self.error.reason}"
-        return ""
+            return fn(self.error)
+        return
 
 
 class Provider:
