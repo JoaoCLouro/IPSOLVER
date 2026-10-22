@@ -26,6 +26,11 @@ This application.
 
 The LLM server.
 
+Ollama API Docs:
+
+- https://github.com/ollama/ollama/blob/main/docs/api.md (Old)
+- https://docs.ollama.com/api/openai-compatibility#/v1/chat/completions (New)
+
 ---
 
 ### Sandbox
@@ -62,13 +67,18 @@ uv run pre-commit install
 
 Any commit fails if the pre-commit hooks fail.
 
-## Quick Setup
+## Quick Setup (with Docker)
 
-### Docker
+WIP
 
 ```bash
 docker compose up -d # starts local environment (Ollama, Sandbox, and App)
+curl http://localhost:{LOCALPORT}/api/tags # verify locally if Ollama is working
+
 uv run pytest -v # tests
+
+PYTHONPATH=src python3 -m ipsolver.l2_tools.loop # run main loop
+
 docker compose down # stop environment
 ```
 
