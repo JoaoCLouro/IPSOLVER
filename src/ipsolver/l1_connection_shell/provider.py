@@ -56,6 +56,11 @@ class ConnectionType(enum.Enum):
 class QueryError(Exception):
     """
     Custom exception class for handling query errors.
+
+    API:
+        - __init__(error_code: int, reason: str): Initializes the error with a specific error code and reason.
+        - is_client_error() -> bool: Checks if the error is a client-side error (HTTP status code 4xx).
+        - is_server_error() -> bool: Checks if the error is a server-side error (HTTP status code 5xx).
     """
 
     def __init__(self, error_code: int, reason: str):
@@ -90,6 +95,16 @@ class QueryResult:
     Attributes:
         result (Any): The result of the query.
         error (QueryError): The error that occurred during the query, if any.
+
+    API:
+        - __init__(result: Any, error: int, reason: str): Initializes the QueryResult with a result and an optional error.
+        - unwrap() -> Any | QueryError: Unwraps the QueryResult, returning the result if no error occurred, or raising the error if it did.
+        - or_else(fn: Callable[[QueryError], QueryResult]) -> QueryResult: Returns the current QueryResult if no error occurred, or applies a function to the error and returns the result.
+        - is_ok() -> bool: Checks if the query result is OK (i.e., no error occurred).
+        - is_error() -> bool: Checks if the query result contains an error.
+        - map(func: Callable[[Any], Any]) -> QueryResult: Applies a function to the result of the query if no error occurred.
+        - map_err(func: Callable[[QueryError], QueryError]) -> QueryResult: Applies a function to the error of the query if an error occurred.
+        - inspect_err(fn: Callable[[QueryError], Any]) -> Any: Applies a function to the error for inspection purposes.
     """
 
     def __init__(self, result: Any, error: int, reason: str):
@@ -189,6 +204,10 @@ class QueryResult:
 class Provider:
     """
     A class to manage connections to different types of services (local or cloud) and send queries.
+
+    API:
+        - __init__(type: str): Initializes the provider with a specified connection type.
+        - query(url: str, request: str) -> QueryResult: Sends a query to the service and returns the result.
     """
 
     def __init__(self, type: str):
@@ -276,6 +295,10 @@ class Provider:
 class SandBox(Provider):
     """
     A class to manage connections to a sandbox environment and send queries.
+
+    API:
+        - __init__(): Initializes the sandbox provider.
+        - query(url: str, request: str) -> QueryResult: Sends a query to the sandbox and returns the result.
     """
 
     def __init__(self):
