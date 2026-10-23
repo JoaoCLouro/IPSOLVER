@@ -45,9 +45,11 @@ class MemoryStore:
 
     # List of memories where the query is in either a key or a value
     def recall(self, query: str) -> list[MemoryRecord]:
+        clean_query = query.strip().lower()
+
         all_memories: list[MemoryRecord] = []
-        for key in self.memories:
-            if query in key:
-                all_memories.append(self.memories[key])
+        for record in self.memories.values():
+            if clean_query in (record.key, record.fact):
+                all_memories.append(record)
 
         return all_memories
