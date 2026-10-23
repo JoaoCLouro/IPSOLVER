@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from src.ipsolver.l4_memory.memory_record import MemoryRecord
@@ -23,7 +23,7 @@ class MemoryStore:
                 memory_key: MemoryRecord(**memory_data)
                 for memory_key, memory_data in raw_data.items()
             }
-        except (json.JSONDecodeError, OSError):
+        except json.JSONDecodeError, OSError:
             self.memories = {}
 
     def save(self) -> None:
@@ -31,8 +31,7 @@ class MemoryStore:
         self.memories_file.parent.mkdir(parents=True, exist_ok=True)
 
         raw_data = {
-            memory_key: memory.to_dict()
-            for memory_key, memory in self.memories.items()
+            memory_key: memory.to_dict() for memory_key, memory in self.memories.items()
         }
 
         with self.memories_file.open("w", encoding="utf-8") as m:
@@ -43,7 +42,7 @@ class MemoryStore:
         if key in self.memories:
             return None
 
-        record = MemoryRecord(key, fact, datetime.now(timezone.utc).isoformat())
+        record = MemoryRecord(key, fact, datetime.now(UTC).isoformat())
         self.memories[key] = record
 
         return record
