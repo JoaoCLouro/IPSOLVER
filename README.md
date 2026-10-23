@@ -26,6 +26,11 @@ This application.
 
 The LLM server.
 
+Ollama API Docs:
+
+- https://github.com/ollama/ollama/blob/main/docs/api.md (Old)
+- https://docs.ollama.com/api/openai-compatibility#/v1/chat/completions (New)
+
 ---
 
 ### Sandbox
@@ -62,16 +67,30 @@ uv run pre-commit install
 
 Any commit fails if the pre-commit hooks fail.
 
+**Run pre-commit in all files:**
+
+```bash
+pre-commit run --all-files
+```
+
 ## Quick Setup
 
 ### Docker
 
 ```bash
 docker compose up -d # starts local environment (Ollama, Sandbox, and App)
+curl http://localhost:{LOCALPORT}/api/tags # verify locally if Ollama is working
+
 uv run pytest -v # tests
+
+PYTHONPATH=src python3 -m ipsolver.l2_tools.loop # run main loop
+
 docker compose down # stop environment
 ```
 
+# CI
+
+Github Actions is setup to run **.ci-pre-commit.yml** , which (presently) runs the exact same pre-commit hooks set up in **.pre-commit-config.yaml**. As these hooks can be manually bypassed, this serves as a way to enforce these same rules on the main branch, garanteeing its code quality. It also makes the development process more transparent.
 
 # Original task / Enunciado (PT):
 
