@@ -23,7 +23,7 @@ class MemoryStore:
                 memory_key: MemoryRecord(**memory_data)
                 for memory_key, memory_data in raw_data.items()
             }
-        except json.JSONDecodeError, OSError:
+        except (json.JSONDecodeError, OSError):
             self.memories = {}
 
     def save(self) -> None:
@@ -37,30 +37,32 @@ class MemoryStore:
         with self.memories_file.open("w", encoding="utf-8") as m:
             json.dump(raw_data, m, indent=2)
 
-    # Returns None if there is already a memory saved under the selected key
-    def remember(self, key: str, fact: str) -> MemoryRecord | None:
-        if key in self.memories:
-            return None
+        # Returns None if there is already a memory saved under the selected key
+        def remember(self, key: str, fact: str) -> MemoryRecord | None:
+            if key in self.memories:
+                return None
 
-        record = MemoryRecord(key, fact, datetime.now(UTC).isoformat())
-        self.memories[key] = record
+            record = MemoryRecord(key, fact, datetime.now(UTC).isoformat())
+            self.memories[key] = record
 
-        return record
+            self.save()
+            return record
 
-    def forget(self, key: str) -> bool:
-        try:
-            self.memories.pop(key)
-            return True
-        except KeyError:
-            return False
+        def forget(self, key: str) -> bool:
+            try:
+                self.memories.pop(key)
+                self.save()
+                return True
+            except KeyError:
+                return False
 
-    # List of memories where the query is in either a key or a value
-    def recall(self, query: str) -> list[MemoryRecord]:
-        clean_query = query.strip().lower()
+        # List of memories where the query is in either a key or a value
+        def recall(self, query: str) -> list[MemoryRecord]:
+            clean_query = query.strip().lower()
 
-        all_memories: list[MemoryRecord] = []
-        for record in self.memories.values():
-            if clean_query in (record.key, record.fact):
-                all_memories.append(record)
+            all_memories: list[MemoryRecord] = []
+            for record in self.memories.values():
+                if clean_query in record.key.lower() or clean_query in record.fact.lower():
+                    all_memories.append(record)
 
-        return all_memories
+            return all_memories
