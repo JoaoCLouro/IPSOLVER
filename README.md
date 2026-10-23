@@ -67,9 +67,15 @@ uv run pre-commit install
 
 Any commit fails if the pre-commit hooks fail.
 
-## Quick Setup (with Docker)
+**Run pre-commit in all files:**
 
-WIP
+```bash
+pre-commit run --all-files
+```
+
+## Quick Setup
+
+### Docker
 
 ```bash
 docker compose up -d # starts local environment (Ollama, Sandbox, and App)
@@ -82,6 +88,9 @@ PYTHONPATH=src python3 -m ipsolver.l2_tools.loop # run main loop
 docker compose down # stop environment
 ```
 
+# CI
+
+Github Actions is setup to run **.ci-pre-commit.yml** , which (presently) runs the exact same pre-commit hooks set up in **.pre-commit-config.yaml**. As these hooks can be manually bypassed, this serves as a way to enforce these same rules on the main branch, garanteeing its code quality. It also makes the development process more transparent.
 
 # Original task / Enunciado (PT):
 
