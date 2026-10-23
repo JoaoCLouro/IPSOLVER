@@ -39,8 +39,11 @@ class Message:
     """
 
     def __init__(self, role: MessageRole, content: str):
-        self.role = role
-        self.content = content
+        self.role: MessageRole = role
+        self.content: str = content
+
+    def __str__(self):
+        return self.content
 
 
 class QueryError(Exception):
@@ -80,34 +83,21 @@ class QueryError(Exception):
 
 class QueryResult:
     """
-        A class representing the result of a query.
+    A class representing the result of a query.
 
-        Attributes:
-            result (str): The result of the query.
-            error (QueryError): The error that occurred during the query, if any.
-    <<<<<<< HEAD
+    Attributes:
+        result (str): The result of the query.
+        error (QueryError): The error that occurred during the query, if any.
+        role (MessageRole): The role of the message sender.
 
-        API:
-            - __init__(result: Any, error: int, reason: str): Initializes the QueryResult with a result and an optional error.
-            - unwrap() -> Any | QueryError: Unwraps the QueryResult, returning the result if no error occurred, or raising the error if it did.
-            - or_else(fn: Callable[[QueryError], QueryResult]) -> QueryResult: Returns the current QueryResult if no error occurred, or applies a function to the error and returns the result.
-            - is_ok() -> bool: Checks if the query result is OK (i.e., no error occurred).
-            - is_error() -> bool: Checks if the query result contains an error.
-            - map(func: Callable[[Any], Any]) -> QueryResult: Applies a function to the result of the query if no error occurred.
-            - map_err(func: Callable[[QueryError], QueryError]) -> QueryResult: Applies a function to the error of the query if an error occurred.
-            - inspect_err(fn: Callable[[QueryError], Any]) -> Any: Applies a function to the error for inspection purposes.
-    =======
-            role (MessageRole): The role of the message sender.
-
-        API:
-            unwrap() -> Message | QueryError: Unwraps the QueryResult, returning the result if no error occurred, or raising the error if it did.
-            or_else(fn: Callable[[QueryError], QueryResult]) -> QueryResult: Returns the current QueryResult if no error occurred, or applies a function to the error and returns the result.
-            is_ok() -> bool: Checks if the query result is OK (i.e., no error occurred).
-            is_error() -> bool: Checks if the query result contains an error.
-            map(func: Callable[[Any], Any]) -> QueryResult: Applies a function to the result of the query if no error occurred.
-            map_err(func: Callable[[QueryError], QueryError]) -> QueryResult: Applies a function to the error of the query if an error occurred.
-            inspect_err(fn: Callable[[QueryError], Any]) -> Any: Applies a function to the error for inspection purposes.
-    >>>>>>> connection_layer
+    API:
+        unwrap() -> Message | QueryError: Unwraps the QueryResult, returning the result if no error occurred, or raising the error if it did.
+        or_else(fn: Callable[[QueryError], QueryResult]) -> QueryResult: Returns the current QueryResult if no error occurred, or applies a function to the error and returns the result.
+        is_ok() -> bool: Checks if the query result is OK (i.e., no error occurred).
+        is_error() -> bool: Checks if the query result contains an error.
+        map(func: Callable[[Any], Any]) -> QueryResult: Applies a function to the result of the query if no error occurred.
+        map_err(func: Callable[[QueryError], QueryError]) -> QueryResult: Applies a function to the error of the query if an error occurred.
+        inspect_err(fn: Callable[[QueryError], Any]) -> Any: Applies a function to the error for inspection purposes.
     """
 
     def __init__(
@@ -120,7 +110,7 @@ class QueryResult:
         self.err = QueryError(error, reason) if error != HTTPStatus.OK.value else None
         self.result = Message(role, result) if self.err is None else None
 
-    def unwrap(self) -> Message | QueryError:
+    def unwrap(self) -> Message:
         """
         Unwraps the QueryResult, returning the result if no error occurred, or raising the error if it did.
 
@@ -214,19 +204,13 @@ class QueryResult:
 
 class Provider:
     """
-        A class to manage connections to different types of services (local or cloud) and send queries.
+    A class to manage connections to different types of services (local or cloud) and send queries.
 
-    <<<<<<< HEAD
-        API:
-            - __init__(type: str): Initializes the provider with a specified connection type.
-            - query(url: str, request: str) -> QueryResult: Sends a query to the service and returns the result.
-    =======
-        Attributes:
-            type (ConnectionType): The type of connection (LLM, SANDBOX, or ERROR).
+    Attributes:
+        type (ConnectionType): The type of connection (LLM, SANDBOX, or ERROR).
 
-        API:
-            query(url: str, message: Message) -> QueryResult: Sends a query to the service and returns the result.
-    >>>>>>> connection_layer
+    API:
+        query(url: str, message: Message) -> QueryResult: Sends a query to the service and returns the result.
     """
 
     def __init__(self, type: str):
@@ -326,15 +310,10 @@ class Provider:
 
 class SandBox(Provider):
     """
-        A class to manage connections to a sandbox environment and send queries.
+    A class to manage connections to a sandbox environment and send queries.
 
-        API:
-    <<<<<<< HEAD
-            - __init__(): Initializes the sandbox provider.
-            - query(url: str, request: str) -> QueryResult: Sends a query to the sandbox and returns the result.
-    =======
-            query(url: str, message: Message) -> QueryResult: Sends a query to the sandbox server and returns the result.
-    >>>>>>> connection_layer
+    API:
+        query(url: str, message: Message) -> QueryResult: Sends a query to the sandbox server and returns the result.
     """
 
     def __init__(self):
