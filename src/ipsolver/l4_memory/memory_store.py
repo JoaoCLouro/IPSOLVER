@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 from src.ipsolver.l4_memory.memory_record import MemoryRecord
@@ -37,11 +38,22 @@ class MemoryStore:
         with self.memories_file.open("w", encoding="utf-8") as m:
             json.dump(raw_data, m, indent=2)
 
-    def remember(self, key: str, fact: str) -> MemoryRecord:
-        pass
+    # Returns None if there is already a memory saved under the selected key
+    def remember(self, key: str, fact: str) -> MemoryRecord | None:
+        if key in self.memories:
+            return None
+
+        record = MemoryRecord(key, fact, datetime.now(timezone.utc).isoformat())
+        self.memories[key] = record
+
+        return record
 
     def forget(self, key: str) -> bool:
-        pass
+        try:
+            self.memories.pop(key)
+            return True
+        except KeyError:
+            return False
 
     # List of memories where the query is in either a key or a value
     def recall(self, query: str) -> list[MemoryRecord]:
