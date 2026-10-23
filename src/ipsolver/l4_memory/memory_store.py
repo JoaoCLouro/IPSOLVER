@@ -1,14 +1,11 @@
-from pathlib import Path
-import json
-
-from src.ipsolver.l4_memory.memory_record import MemoryRecord
 import json
 from pathlib import Path
 
 from src.ipsolver.l4_memory.memory_record import MemoryRecord
+
 
 class MemoryStore:
-    def __init__(self, path_to_file: str | Path = "data/memory.json"):
+    def __init__(self, path_to_file: str = "data/memory.json"):
         self.memories_file = Path(path_to_file)
         self.memories: dict[str, MemoryRecord] = {}
         self.load()
@@ -48,4 +45,9 @@ class MemoryStore:
 
     # List of memories where the query is in either a key or a value
     def recall(self, query: str) -> list[MemoryRecord]:
-        pass
+        all_memories: list[MemoryRecord] = []
+        for key in self.memories:
+            if query in key:
+                all_memories.append(self.memories[key])
+
+        return all_memories
