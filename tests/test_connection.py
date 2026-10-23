@@ -1,6 +1,12 @@
 from unittest.mock import MagicMock, Mock
 
-from ipsolver.l1_connection_shell.provider import Provider, QueryError, QueryResult
+from ipsolver.l1_connection_shell.provider import (
+    Message,
+    MessageRole,
+    Provider,
+    QueryError,
+    QueryResult,
+)
 
 
 def test_establish_ollama():
@@ -29,11 +35,15 @@ def test_send_request():
     mock_response.status = 200
     mock_response.reason = "OK"
 
-    result, status, reason = Provider._send_request(connection, url, request_body)  # type: ignore
+    try:
+        message: Message = Provider._send_request(
+            connection, url, request_body
+        ).unwrap()  # type: ignore
+    except QueryError as e:
+        assert False, f"Query raised an exception: {e}"
 
-    assert status == 200
-    assert reason == "OK"
-    assert result == '{"response": "success"}'
+    assert message.content == '{"response": "success"}'
+    assert message.role == MessageRole.SYSTEM
 
     connection.request.assert_called_once()
     connection.close()
@@ -42,19 +52,21 @@ def test_send_request():
 def test_provider_query_succeeds():
     # Mock the _send_request method to return a predefined response
     Provider._send_request = MagicMock(  # type: ignore
-        return_value=('{"response": "success"}', 200, "OK")
+        return_value=QueryResult('{"response": "success"}', 200, "OK")
     )
 
-    provider = Provider("local")  # Assuming "local" is a valid type for LLM
+    provider = Provider("local")
     url = "/test"
     request_body = '{"key": "value"}'
+    message = Message(content=request_body, role=MessageRole.USER)
 
     try:
-        result = provider.query(url, request_body).unwrap()
+        message: Message = provider.query(url, message).unwrap()  # type: ignore
     except QueryError as e:
         assert False, f"Query raised an exception: {e}"
 
-    assert result == '{"response": "success"}'
+    assert message.content == '{"response": "success"}'
+    assert message.role == MessageRole.SYSTEM
 
     Provider._send_request.assert_called_once_with(  # type: ignore
         provider.connection, url, request_body
@@ -63,14 +75,17 @@ def test_provider_query_succeeds():
 
 def test_provider_query_error():
     # Mock the _send_request method to return an error response
-    Provider._send_request = MagicMock(return_value=("", 500, "Internal Server Error"))  # type: ignore
+    Provider._send_request = MagicMock(  # type: ignore
+        return_value=QueryResult("", 500, "Internal Server Error")
+    )
 
-    provider = Provider("local")  # Assuming "local" is a valid type for LLM
+    provider = Provider("local")
     url = "/test"
     request_body = '{"key": "value"}'
+    message = Message(content=request_body, role=MessageRole.USER)
 
     try:
-        provider.query(url, request_body).unwrap()
+        provider.query(url, message).unwrap()
         assert False, "Expected QueryError was not raised."
     except QueryError as e:
         assert isinstance(e, QueryError), f"Expected QueryError, got {type(e)}"
@@ -96,7 +111,10 @@ def test_error_inspection():
 def test_query_result_unwrap():
     # Test unwrap on a successful QueryResult
     success_result = QueryResult("Success", 200, "OK")
-    assert success_result.unwrap() == "Success"
+    message = success_result.unwrap()
+    assert isinstance(message, Message)
+    assert message.content == "Success"
+    assert message.role == MessageRole.SYSTEM
 
     # Test unwrap on an error QueryResult
     error_result = QueryResult("", 500, "Internal Server Error")
@@ -110,13 +128,18 @@ def test_query_result_unwrap():
 def test_query_result_map():
     # Test map on a successful QueryResult
     success_result = QueryResult("Success", 200, "OK")
-    mapped_success_result = success_result.map(lambda x: x + " Modified")
+
+    mapped_success_result = success_result.map(lambda x: x.content + " Modified")
     assert mapped_success_result.is_error() is False
-    assert mapped_success_result.unwrap() == "Success Modified"
+
+    message = mapped_success_result.unwrap()
+    assert isinstance(message, Message)
+    assert message.content == "Success Modified"
+    assert message.role == MessageRole.SYSTEM
 
     # Test map on an error QueryResult
     error_result = QueryResult("", 400, "Bad Request")
-    mapped_error_result = error_result.map(lambda x: x + " Modified")
+    mapped_error_result = error_result.map(lambda x: x.content + " Modified")
     assert mapped_error_result.is_error() is True
     assert (
         mapped_error_result.inspect_err(lambda e: str(e))
@@ -142,7 +165,10 @@ def test_query_result_map_err():
         lambda e: QueryError(e.error_code + 1, "Modified Error")
     )
     assert mapped_success_result.is_error() is False
-    assert mapped_success_result.unwrap() == "Success"
+    message = mapped_success_result.unwrap()
+    assert isinstance(message, Message)
+    assert message.content == "Success"
+    assert message.role == MessageRole.SYSTEM
 
 
 def test_query_result_is_ok():
@@ -159,12 +185,16 @@ def test_query_result_or_else():
     # Test or_else on a successful QueryResult
     success_result = QueryResult("Success", 200, "OK")
     or_else_result = success_result.or_else(lambda e: QueryResult("Default", 200, "OK"))
-    assert or_else_result.unwrap() == "Success"
+    message = or_else_result.unwrap()
+    assert isinstance(message, Message)
+    assert message.content == "Success"
 
     # Test or_else on an error QueryResult
     error_result = QueryResult("", 400, "Bad Request")
     or_else_result = error_result.or_else(lambda e: QueryResult("Default", 200, "OK"))
-    assert or_else_result.unwrap() == "Default"
+    message = or_else_result.unwrap()
+    assert isinstance(message, Message)
+    assert message.content == "Default"
 
 
 def main():
