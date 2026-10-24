@@ -1,14 +1,18 @@
+import os.path
+import re
 import sys
 from enum import Enum
 
-from ipsolver.l1_connection_shell import provider
+from ipsolver.l1_connection_shell import provider, repl
+from ipsolver.l1_connection_shell.provider import Provider
 
 LOCAL_ALIASES = provider.LOCAL_ALIASES
 CLOUD_ALIASES: set[str] = getattr(provider, "CLOUD_ALIASES", {"cloud"})
 
-DEFAULT_CONFIG_PATH = (
-    "config.json"  # Temporary default config path, can be changed later
-)
+DEFAULT_CONFIG_PATH = "config"  # Temporary default config path, can be changed later
+
+# Define the path to the .env file relative to the README.md file
+ENV_PATH = os.path.join(os.path.dirname("README.md"), ".env")
 
 
 class Mode(Enum):
@@ -24,6 +28,9 @@ class RunInfo:
     def path_exists(self) -> bool:
         return self.config_path != ""
 
+    def __str__(self):
+        return str(self.mode)
+
 
 def main():
     """
@@ -37,7 +44,17 @@ def main():
     if not run_info.path_exists():
         print("No config path provided. Defaulting to {}.")
         run_info.config_path = DEFAULT_CONFIG_PATH
-    print("goodbye world")
+
+    if not os.path.exists(run_info.config_path):
+        print(
+            f"Config file not found at {run_info.config_path}. Defaulting to {DEFAULT_CONFIG_PATH}."
+        )
+        run_info.config_path = DEFAULT_CONFIG_PATH
+
+    read_config(run_info.config_path)
+
+    provider = Provider(str(run_info.mode))
+    repl.run_repl(provider)
 
 
 def parse_args(args: list[str]) -> RunInfo:
@@ -62,6 +79,45 @@ def parse_args(args: list[str]) -> RunInfo:
 
     config_path = args[1] if len(args) > 1 else ""
     return RunInfo(mode, config_path)
+
+
+def read_config(config_path: str):
+    """
+    Read the configuration file and write its contents to the .env file.
+
+    Arguments:
+        config_path -- The path to the configuration file
+    """
+
+    with open(config_path, "r") as f:
+        config_data = f.read()
+
+    with open(ENV_PATH, "w") as f:
+        for line in config_data.splitlines():
+            # Process each line of the configuration file as needed
+            line = line.strip().split("#")[0]
+            if line and validate_line(line):  # Only write non-empty lines
+                key, value = line.split("=")
+                key = key.capitalize()
+
+                f.write(f"{key}={value}\n")  # Write the processed line back to the file
+
+    # Process the configuration data as needed
+    print("Configuration loaded successfully.")
+
+
+def validate_line(line: str) -> bool:
+    """
+    Validate a line from the configuration file.
+
+    Arguments:
+        line -- A line from the configuration file
+
+    Returns:
+        bool -- True if the line is valid, False otherwise
+    """
+
+    return bool(re.match(r"^[A-Za-z0-9_]+=[A-Za-z0-9_]+$", line))
 
 
 if __name__ == "__main__":
