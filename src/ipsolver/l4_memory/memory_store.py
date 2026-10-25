@@ -113,3 +113,19 @@ class MemoryStore:
                 all_memories.append(record)
 
         return all_memories
+
+    def get_memory_context(self) -> str:
+        """
+        Searches for all the saved context to hand to the llm
+
+        Returns:
+            str: All the context saved separated by a line separator ("\n"), or "No memories saved yet" if the memory data is empty.
+        """
+        if not self.memories:
+            return "No memories saved yet"
+
+        all_contexts: list[str] = []
+        for record in self.memories.values():
+            all_contexts.append(f"[{record.key}]: {record.fact}")
+
+        return "\n".join(all_contexts)
