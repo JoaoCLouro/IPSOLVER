@@ -1,4 +1,6 @@
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
+
+import pytest
 
 from ipsolver.l1_connection_shell.provider import (
     Message,
@@ -6,6 +8,7 @@ from ipsolver.l1_connection_shell.provider import (
     Provider,
     QueryError,
     QueryResult,
+    SandBox,
 )
 
 
@@ -36,7 +39,7 @@ def test_send_request():
     mock_response.reason = "OK"
 
     try:
-        message: Message = Provider._send_request(
+        message: Message = Provider._send_request(  # type: ignore
             connection, url, request_body
         ).unwrap()  # type: ignore
     except QueryError as e:
@@ -50,50 +53,81 @@ def test_send_request():
 
 
 def test_provider_query_succeeds():
-    # Mock the _send_request method to return a predefined response
-    Provider._send_request = MagicMock(  # type: ignore
-        return_value=QueryResult('{"response": "success"}', 200, "OK")
-    )
+    # patch.object restores the original method when the block exits,
+    # so the mock doesn't leak into other tests.
+    with patch.object(
+        Provider,
+        "_send_request",
+        return_value=QueryResult('{"response": "success"}', 200, "OK"),
+    ) as send:
+        provider = Provider("local", dry_run=True)
+        url = "/test"
+        request_body = '{"key": "value"}'
+        message = Message(content=request_body, role=MessageRole.USER)
 
-    provider = Provider("local")
-    url = "/test"
-    request_body = '{"key": "value"}'
-    message = Message(content=request_body, role=MessageRole.USER)
+        response = provider.query(url, message).unwrap()
 
-    try:
-        message: Message = provider.query(url, message).unwrap()  # type: ignore
-    except QueryError as e:
-        assert False, f"Query raised an exception: {e}"
-
-    assert message.content == '{"response": "success"}'
-    assert message.role == MessageRole.SYSTEM
-
-    Provider._send_request.assert_called_once_with(  # type: ignore
-        provider.connection, url, request_body
-    )
+        assert response.content == '{"response": "success"}'
+        assert response.role == MessageRole.SYSTEM
+        send.assert_called_once_with(provider._connection, url, request_body)  # type: ignore
 
 
 def test_provider_query_error():
-    # Mock the _send_request method to return an error response
-    Provider._send_request = MagicMock(  # type: ignore
-        return_value=QueryResult("", 500, "Internal Server Error")
-    )
+    with patch.object(
+        Provider,
+        "_send_request",
+        return_value=QueryResult("", 500, "Internal Server Error"),
+    ) as send:
+        provider = Provider("local", dry_run=True)
+        url = "/test"
+        request_body = '{"key": "value"}'
+        message = Message(content=request_body, role=MessageRole.USER)
 
-    provider = Provider("local")
-    url = "/test"
-    request_body = '{"key": "value"}'
-    message = Message(content=request_body, role=MessageRole.USER)
+        with pytest.raises(QueryError) as exc:
+            provider.query(url, message).unwrap()
 
-    try:
-        provider.query(url, message).unwrap()
-        assert False, "Expected QueryError was not raised."
-    except QueryError as e:
-        assert isinstance(e, QueryError), f"Expected QueryError, got {type(e)}"
-        assert str(e) == "QueryError 500: Internal Server Error"
+        assert str(exc.value) == "QueryError 500: Internal Server Error"
+        send.assert_called_once_with(provider._connection, url, request_body)  # type: ignore
 
-    Provider._send_request.assert_called_once_with(  # type: ignore
-        provider.connection, url, request_body
-    )
+
+def test_sandbox_query_succeeds():
+    # Patch object is better than a Mock because it releases the directory after the test is done, preventing resource leaks.
+    with patch.object(
+        Provider,
+        "_send_request",
+        return_value=QueryResult('{"response": "success"}', 200, "OK"),
+    ) as send:
+        sandbox = SandBox(new=True)
+        url = "/test"
+        request_body = '{"key": "value"}'
+        message = Message(content=request_body, role=MessageRole.USER)
+
+        response = sandbox.query(url, message).unwrap()
+
+        assert response.content == '{"response": "success"}'
+        assert response.role == MessageRole.SYSTEM
+        send.assert_called_once_with(sandbox._connection, url, request_body)  # type: ignore
+        sandbox.destroy()  # Clean up the sandbox after the test
+
+
+def test_sandbox_query_error():
+    # Patch object is better than a Mock because it releases the directory after the test is done, preventing resource leaks.
+    with patch.object(
+        Provider,
+        "_send_request",
+        return_value=QueryResult("", 500, "Internal Server Error"),
+    ) as send:
+        sandbox = SandBox(new=True)
+        url = "/test"
+        request_body = '{"key": "value"}'
+        message = Message(content=request_body, role=MessageRole.USER)
+
+        with pytest.raises(QueryError) as exc:
+            sandbox.query(url, message).unwrap()
+
+        assert str(exc.value) == "QueryError 500: Internal Server Error"
+        send.assert_called_once_with(sandbox._connection, url, request_body)  # type: ignore
+        sandbox.destroy()  # Clean up the sandbox after the test
 
 
 def test_error_inspection():
@@ -201,6 +235,8 @@ def main():
     test_establish_ollama()
     test_establish_sandbox()
     test_send_request()
+    test_sandbox_query_succeeds()
+    test_sandbox_query_error()
     test_provider_query_succeeds()
     test_provider_query_error()
     test_error_inspection()

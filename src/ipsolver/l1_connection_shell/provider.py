@@ -216,6 +216,7 @@ class Provider:
 
     API:
         query(url: str, message: Message) -> QueryResult: Sends a query to the service and returns the result.
+        destroy() -> None: Closes the connection and cleans up resources.
     """
 
     def __init__(self, type: str, dry_run: bool = False):
@@ -255,11 +256,11 @@ class Provider:
                     check=True,
                 )
 
-            self.connection = self._establish_ollama()
+            self._connection = self._establish_ollama()
             self.type = ConnectionType.LLM
         # Handle cloud connection later
         else:
-            self.connection = None
+            self._connection = None
             self.type = ConnectionType.ERROR
 
     def query(self, url: str, message: Message) -> QueryResult:
@@ -273,19 +274,34 @@ class Provider:
         Returns:
             QueryResult: The result of the query.
         """
-        if self.connection is None:
+        if self._connection is None:
             return QueryResult(
                 "", HTTPStatus.SERVICE_UNAVAILABLE, "No connection established."
             )
 
         if self.type == ConnectionType.LLM:
-            return self._send_request(self.connection, url, message.content)
+            return self._send_request(self._connection, url, message.content)
         # Handle cloud connection
 
         else:
             return QueryResult(
                 "", HTTPStatus.SERVICE_UNAVAILABLE, "No connection established."
             )
+
+    def destroy(self) -> None:
+        """
+        Close the connection. Safe to call more than once.
+        """
+        connection = getattr(self, "_connection", None)
+        if connection is not None:
+            connection.close()
+            self._connection = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:  # type: ignore
+        self.destroy()
 
     # ==========================
     # Static Helper functions
@@ -354,31 +370,37 @@ class SandBox(Provider):
 
     API:
         query(url: str, message: Message) -> QueryResult: Sends a query to the sandbox server and returns the result.
-        new (bool): If True, forces the creation of a new sandbox instance.
-        dry_run (bool): If True, does not establish a connection (used for testing).
+        destroy() -> None: Closes the connection and stops the sandbox container if this instance started it.
     """
 
     def __init__(self, new: bool = False, dry_run: bool = False):
         # Build and run the Docker container for the sandbox server if it's not already running or if a new instance is requested
-        if (
-            not dry_run
-            and new
+        self._owns_container = False
+        self._connection = None
+
+        if not dry_run and (
+            new
             or not subprocess.run(
                 ["docker", "ps", "-q", "-f", "name=sandbox"],
                 check=True,
                 capture_output=True,
             ).stdout
         ):
+            if new:
+                # Clear any stale container holding the name
+                subprocess.run(
+                    ["docker", "rm", "-f", "sandbox"], check=False, capture_output=True
+                )
+
             subprocess.run(
-                ["docker", "build", "-t", "sandbox", ROOT],
-                check=True,
-                cwd=ROOT,
+                ["docker", "build", "-t", "sandbox", ROOT], check=True, cwd=ROOT
             )
             subprocess.run(
                 [
                     "docker",
                     "run",
                     "-d",
+                    "--rm",
                     "-p",
                     "7868:7868",
                     "--name",
@@ -387,9 +409,24 @@ class SandBox(Provider):
                 ],
                 check=True,
             )
+            self._owns_container = True
 
-        self.connection = Provider._establish_sandbox()
-        self.type = ConnectionType.SANDBOX
+        if not dry_run:
+            self._connection = Provider._establish_sandbox()
+
+    def destroy(self) -> None:
+        """
+        Close the connection, then stop the container if this instance started it.
+        """
+        super().destroy()
+        if getattr(self, "_owns_container", False):
+            subprocess.run(
+                ["docker", "stop", "sandbox"],
+                check=False,
+                capture_output=True,
+                timeout=30,
+            )
+            self._owns_container = False
 
     def query(self, url: str, message: Message) -> QueryResult:
         """
@@ -402,5 +439,5 @@ class SandBox(Provider):
         Returns:
             QueryResult: The result of the query.
         """
-        assert self.connection is not None, "Connection has not been established."
-        return Provider._send_request(self.connection, url, message.content)
+        assert self._connection is not None, "Connection has not been established."
+        return Provider._send_request(self._connection, url, message.content)
