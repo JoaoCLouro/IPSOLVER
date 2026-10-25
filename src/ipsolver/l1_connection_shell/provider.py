@@ -1,7 +1,9 @@
 import enum
+import subprocess
 from collections.abc import Callable
 from http import HTTPStatus
 from http import client as HTTPClient
+from pathlib import Path
 from typing import Any
 
 """
@@ -11,6 +13,9 @@ from typing import Any
     The module includes error handling and result unwrapping for query responses.
 """
 
+ROOT = next(
+    p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").exists()
+)
 
 LOCAL_ALIASES = ["ollama_local", "local"]
 CLOUD_ALIASES = ["ollama_cloud", "cloud"]
@@ -214,7 +219,33 @@ class Provider:
     """
 
     def __init__(self, type: str):
+        """
+        Initializes the Provider with the specified connection type.
+
+        Args:
+            type (str): The type of connection to establish.
+        """
         if type in LOCAL_ALIASES:
+            # Build and run the Docker container for the local Ollama server
+            subprocess.run(
+                ["docker", "build", "-t", "ollama", ROOT],
+                check=True,
+                cwd=ROOT,
+            )
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "-p",
+                    "7869:7869",
+                    "--name",
+                    "ollama",
+                    "ollama",
+                ],
+                check=True,
+            )
+
             self.connection = self._establish_ollama()
             self.type = ConnectionType.LLM
         # Handle cloud connection later
@@ -317,6 +348,17 @@ class SandBox(Provider):
     """
 
     def __init__(self):
+        # Build and run the Docker container for the sandbox server
+        subprocess.run(
+            ["docker", "build", "-t", "sandbox", ROOT],
+            check=True,
+            cwd=ROOT,
+        )
+        subprocess.run(
+            ["docker", "run", "-d", "-p", "7868:7868", "--name", "sandbox", "sandbox"],
+            check=True,
+        )
+
         self.connection = Provider._establish_sandbox()
         self.type = ConnectionType.SANDBOX
 
