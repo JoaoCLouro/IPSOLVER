@@ -21,7 +21,7 @@ class MemoryStore:
         """
         self.memories_file = Path(path_to_file)
         self.memories: dict[str, MemoryRecord] = {}
-        self.load()
+        self._load()
 
     def _load(self) -> None:
         """
@@ -75,7 +75,7 @@ class MemoryStore:
         record = MemoryRecord(key, fact, datetime.now(UTC).isoformat())
         self.memories[key] = record
 
-        self.save()
+        self._save()
         return record
 
     def forget(self, key: str) -> bool:
@@ -90,7 +90,7 @@ class MemoryStore:
         """
         try:
             self.memories.pop(key)
-            self.save()
+            self._save()
             return True
         except KeyError:
             return False
