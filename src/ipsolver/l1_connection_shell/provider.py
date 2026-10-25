@@ -226,25 +226,30 @@ class Provider:
             type (str): The type of connection to establish.
         """
         if type in LOCAL_ALIASES:
-            # Build and run the Docker container for the local Ollama server
-            subprocess.run(
-                ["docker", "build", "-t", "ollama", ROOT],
+            # Build and run the Docker container for the local Ollama server if it's not already running
+            if not subprocess.run(
+                ["docker", "ps", "-q", "-f", "name=ollama"],
                 check=True,
-                cwd=ROOT,
-            )
-            subprocess.run(
-                [
-                    "docker",
-                    "run",
-                    "-d",
-                    "-p",
-                    "7869:7869",
-                    "--name",
-                    "ollama",
-                    "ollama",
-                ],
-                check=True,
-            )
+                capture_output=True,
+            ).stdout:
+                subprocess.run(
+                    ["docker", "build", "-t", "ollama", ROOT],
+                    check=True,
+                    cwd=ROOT,
+                )
+                subprocess.run(
+                    [
+                        "docker",
+                        "run",
+                        "-d",
+                        "-p",
+                        "7869:7869",
+                        "--name",
+                        "ollama",
+                        "ollama",
+                    ],
+                    check=True,
+                )
 
             self.connection = self._establish_ollama()
             self.type = ConnectionType.LLM
@@ -347,17 +352,34 @@ class SandBox(Provider):
         query(url: str, message: Message) -> QueryResult: Sends a query to the sandbox server and returns the result.
     """
 
-    def __init__(self):
-        # Build and run the Docker container for the sandbox server
-        subprocess.run(
-            ["docker", "build", "-t", "sandbox", ROOT],
-            check=True,
-            cwd=ROOT,
-        )
-        subprocess.run(
-            ["docker", "run", "-d", "-p", "7868:7868", "--name", "sandbox", "sandbox"],
-            check=True,
-        )
+    def __init__(self, new: bool = False):
+        # Build and run the Docker container for the sandbox server if it's not already running or if a new instance is requested
+        if (
+            new
+            or not subprocess.run(
+                ["docker", "ps", "-q", "-f", "name=sandbox"],
+                check=True,
+                capture_output=True,
+            ).stdout
+        ):
+            subprocess.run(
+                ["docker", "build", "-t", "sandbox", ROOT],
+                check=True,
+                cwd=ROOT,
+            )
+            subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "-d",
+                    "-p",
+                    "7868:7868",
+                    "--name",
+                    "sandbox",
+                    "sandbox",
+                ],
+                check=True,
+            )
 
         self.connection = Provider._establish_sandbox()
         self.type = ConnectionType.SANDBOX
