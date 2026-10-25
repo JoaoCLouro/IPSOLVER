@@ -218,20 +218,24 @@ class Provider:
         query(url: str, message: Message) -> QueryResult: Sends a query to the service and returns the result.
     """
 
-    def __init__(self, type: str):
+    def __init__(self, type: str, dry_run: bool = False):
         """
         Initializes the Provider with the specified connection type.
 
         Args:
             type (str): The type of connection to establish.
+            dry_run (bool): If True, does not establish a connection (used for testing).
         """
         if type in LOCAL_ALIASES:
             # Build and run the Docker container for the local Ollama server if it's not already running
-            if not subprocess.run(
-                ["docker", "ps", "-q", "-f", "name=ollama"],
-                check=True,
-                capture_output=True,
-            ).stdout:
+            if (
+                not dry_run
+                and not subprocess.run(
+                    ["docker", "ps", "-q", "-f", "name=ollama"],
+                    check=True,
+                    capture_output=True,
+                ).stdout
+            ):
                 subprocess.run(
                     ["docker", "build", "-t", "ollama", ROOT],
                     check=True,
@@ -350,12 +354,15 @@ class SandBox(Provider):
 
     API:
         query(url: str, message: Message) -> QueryResult: Sends a query to the sandbox server and returns the result.
+        new (bool): If True, forces the creation of a new sandbox instance.
+        dry_run (bool): If True, does not establish a connection (used for testing).
     """
 
-    def __init__(self, new: bool = False):
+    def __init__(self, new: bool = False, dry_run: bool = False):
         # Build and run the Docker container for the sandbox server if it's not already running or if a new instance is requested
         if (
-            new
+            not dry_run
+            and new
             or not subprocess.run(
                 ["docker", "ps", "-q", "-f", "name=sandbox"],
                 check=True,
