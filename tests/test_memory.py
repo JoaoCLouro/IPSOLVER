@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from src.ipsolver.l4_memory.memory_store import MemoryStore
+from ipsolver.l4_memory.memory_store import MemoryStore
 
 
 @pytest.fixture

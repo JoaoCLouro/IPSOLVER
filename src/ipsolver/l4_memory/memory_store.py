@@ -2,7 +2,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from src.ipsolver.l4_memory.memory_record import MemoryRecord
+from ipsolver.l4_memory.memory_record import MemoryRecord
 
 
 class MemoryStore:
