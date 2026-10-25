@@ -23,7 +23,7 @@ class MemoryStore:
         self.memories: dict[str, MemoryRecord] = {}
         self.load()
 
-    def load(self) -> None:
+    def _load(self) -> None:
         """
         Reads the JSON file from disk and populates the cache dictionary.
         Fails silently and initializes an empty dictionary if the file is missing or corrupted.
@@ -44,7 +44,7 @@ class MemoryStore:
         except OSError:
             self.memories = {}
 
-    def save(self) -> None:
+    def _save(self) -> None:
         """
         Writes the current cache memory to the JSON file.
         Automatically creates any missing parent directories if needed.
