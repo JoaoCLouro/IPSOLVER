@@ -13,6 +13,15 @@ class DuplicateEntryError(Exception):
 
 @dataclass(frozen=True)
 class MemoryRecord:
+    """
+    Represents a single memory record with a title, fact, and creation timestamp.
+
+    Accessible attributes:
+        - title (str): The unique identifier or summary for this memory.
+        - fact (str): The detailed information to remember.
+        - created_at (str): The timestamp when the memory was created, in ISO 860
+    """
+
     title: str
     fact: str
     created_at: str
@@ -41,9 +50,9 @@ class MemoryStore:
         Args:
             path_to_file (str): The file path where the JSON data will be saved.
         """
-        self.memories_file = Path(path_to_file)
+        self._memories_file = Path(path_to_file)
         # Hashed dict with a key as a hash of the title filed in the `MemoryRecord` and the value as the `MemoryRecord` object itself.
-        self.memories: dict[int, MemoryRecord] = {}
+        self._memories: dict[int, MemoryRecord] = {}
         self._load()
 
     def _load(self):
@@ -53,14 +62,14 @@ class MemoryStore:
 
         """
         # If file does not exist, we don't need to load anything.
-        if not self.memories_file.exists():
+        if not self._memories_file.exists():
             return
 
         # Load the JSON data from the file and convert it into MemoryRecord objects.
         try:
-            with self.memories_file.open("r", encoding="utf-8") as m:
+            with self._memories_file.open("r", encoding="utf-8") as m:
                 # Review later
-                self.memories: dict[int, MemoryRecord] = json.load(m)
+                self._memories: dict[int, MemoryRecord] = json.load(m)
 
         except json.JSONDecodeError:
             # [DEBUG]
@@ -77,14 +86,15 @@ class MemoryStore:
         Automatically creates any missing parent directories if needed.
         """
         # Ensure the parent directory exists before writing to the file
-        self.memories_file.parent.mkdir(parents=True, exist_ok=True)
+        self._memories_file.parent.mkdir(parents=True, exist_ok=True)
 
         # Convert the MemoryRecord objects into dictionaries for JSON serialization
         raw_data = {
-            memory_key: memory.to_dict() for memory_key, memory in self.memories.items()
+            memory_key: memory.to_dict()
+            for memory_key, memory in self._memories.items()
         }
 
-        with self.memories_file.open("w", encoding="utf-8") as m:
+        with self._memories_file.open("w", encoding="utf-8") as m:
             json.dump(raw_data, m, indent=2)
 
     def remember(self, title: str, fact: str) -> MemoryRecord:
@@ -104,11 +114,11 @@ class MemoryStore:
 
         key = hash(title)
 
-        if self.memories.get(key):
+        if self._memories.get(key):
             raise DuplicateEntryError(f"Memory with title '{title}' already exists.")
 
         record = MemoryRecord(title, fact, datetime.now(UTC).isoformat())
-        self.memories[key] = record
+        self._memories[key] = record
 
         self._save()
         return record
@@ -125,7 +135,7 @@ class MemoryStore:
         """
         key = hash(title)
         try:
-            self.memories.pop(key)
+            self._memories.pop(key)
             self._save()
             return True
         except KeyError:
@@ -144,7 +154,7 @@ class MemoryStore:
         clean_query = query.strip().lower()
 
         all_memories: list[MemoryRecord] = []
-        for record in self.memories.values():
+        for record in self._memories.values():
             if (
                 clean_query in record.title.lower()
                 or clean_query in record.fact.lower()
@@ -160,11 +170,11 @@ class MemoryStore:
         Returns:
             str: All the context saved separated by a line separator ("\n"), or "No memories saved yet" if the memory data is empty.
         """
-        if not self.memories:
+        if not self._memories:
             return "No memories saved yet"
 
         all_contexts: list[str] = []
-        for record in self.memories.values():
+        for record in self._memories.values():
             all_contexts.append(f"[{record.title}]: {record.fact}")
 
         return "\n".join(all_contexts)
