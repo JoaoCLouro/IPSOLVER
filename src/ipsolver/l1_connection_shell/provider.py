@@ -295,6 +295,14 @@ class Provider:
         connection = getattr(self, "_connection", None)
         if connection is not None:
             connection.close()
+
+            # Stops the Docker container if this instance started it
+            subprocess.run(
+                ["docker", "stop", "ollama"],
+                check=False,
+                capture_output=True,
+                timeout=30,
+            )
             self._connection = None
 
     def __enter__(self):
@@ -418,15 +426,18 @@ class SandBox(Provider):
         """
         Close the connection, then stop the container if this instance started it.
         """
-        super().destroy()
-        if getattr(self, "_owns_container", False):
-            subprocess.run(
-                ["docker", "stop", "sandbox"],
-                check=False,
-                capture_output=True,
-                timeout=30,
-            )
-            self._owns_container = False
+        if self._connection:
+            self._connection.close()
+            # If this instance owns the container, stop it
+            if getattr(self, "_owns_container", False):
+                subprocess.run(
+                    ["docker", "stop", "sandbox"],
+                    check=False,
+                    capture_output=True,
+                    timeout=30,
+                )
+                self._owns_container = False
+            self._connection = None
 
     def query(self, url: str, message: Message) -> QueryResult:
         """
