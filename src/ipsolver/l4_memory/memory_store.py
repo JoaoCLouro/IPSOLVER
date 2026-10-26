@@ -68,17 +68,28 @@ class MemoryStore:
         # Load the JSON data from the file and convert it into MemoryRecord objects.
         try:
             with self._memories_file.open("r", encoding="utf-8") as m:
-                # Review later
-                self._memories: dict[int, MemoryRecord] = json.load(m)
+                # Load the raw JSON data into a dictionary
+                # (dict [str, dict[str, str]] corresponds to a dictionary with string key as the hash of the title
+                # and the inner dictionary as the MemoryRecord data).
+                raw_data: dict[str, dict[str, str]] = json.load(m)
+                # Convert the raw data into MemoryRecord objects and store them in the _memories dictionary.
+                self._memories: dict[int, MemoryRecord] = {
+                    int(key): MemoryRecord(
+                        title=record["title"],
+                        fact=record["data"],
+                        created_at=record["created_at"],
+                    )
+                    for key, record in raw_data.items()
+                }
 
         except json.JSONDecodeError:
             # [DEBUG]
-            # print(f"Warning: Failed to decode JSON from {self.memories_file}. Starting with an empty memory store.")
-            self.memories = {}
+            # print(f"Warning: Failed to decode JSON from {self._memories_file}. Starting with an empty memory store.")
+            self._memories = {}
         except OSError:
             # [DEBUG]
-            # print(f"Warning: Failed to read {self.memories_file}. Starting with an empty memory store.")
-            self.memories = {}
+            # print(f"Warning: Failed to read {self._memories_file}. Starting with an empty memory store.")
+            self._memories = {}
 
     def _save(self):
         """
