@@ -59,6 +59,6 @@ def recall(query: str) -> str:
 
     contexts: list[str] = []
     for record in memories_recalled:
-        contexts.append(f"[{record.key}]: {record.fact}")
+        contexts.append(f"[{record.title}]: {record.fact}")
 
     return "\n".join(contexts)

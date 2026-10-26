@@ -1,14 +1,36 @@
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ipsolver.l4_memory.memory_record import MemoryRecord
+
+class DuplicateEntryError(Exception):
+    """Raised when attempting to add a memory with a title that already exists."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+
+
+@dataclass(frozen=True)
+class MemoryRecord:
+    title: str
+    fact: str
+    created_at: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"title": self.title, "data": self.fact, "created_at": self.created_at}
 
 
 class MemoryStore:
     """
     A JSON-backed repository for managing an agent's long-term memory.
     Handles persistent storage, memory retrieval, and substring-based searches.
+
+    API:
+        - remember(title: str, fact: str) -> MemoryRecord: Creates a new memory record. Raises DuplicateEntryError if the title already exists.
+        - forget(title: str) -> bool: Removes a specific memory by its title.
+        - recall(query: str) -> list[MemoryRecord]: Searches for memories containing the query.
+        - get_full_memory_context() -> str: Returns all saved memory as a single string.
     """
 
     def __init__(self, path_to_file: str = "data/memory.json"):
@@ -20,37 +42,44 @@ class MemoryStore:
             path_to_file (str): The file path where the JSON data will be saved.
         """
         self.memories_file = Path(path_to_file)
-        self.memories: dict[str, MemoryRecord] = {}
+        # Hashed dict with a key as a hash of the title filed in the `MemoryRecord` and the value as the `MemoryRecord` object itself.
+        self.memories: dict[int, MemoryRecord] = {}
         self._load()
 
-    def _load(self) -> None:
+    def _load(self):
         """
         Reads the JSON file from disk and populates the cache dictionary.
         Fails silently and initializes an empty dictionary if the file is missing or corrupted.
+
         """
+        # If file does not exist, we don't need to load anything.
         if not self.memories_file.exists():
             return
 
+        # Load the JSON data from the file and convert it into MemoryRecord objects.
         try:
             with self.memories_file.open("r", encoding="utf-8") as m:
-                raw_data: dict[str, dict] = json.load(m)
+                # Review later
+                self.memories: dict[int, MemoryRecord] = json.load(m)
 
-            self.memories = {
-                memory_key: MemoryRecord(**memory_data)
-                for memory_key, memory_data in raw_data.items()
-            }
         except json.JSONDecodeError:
+            # [DEBUG]
+            # print(f"Warning: Failed to decode JSON from {self.memories_file}. Starting with an empty memory store.")
             self.memories = {}
         except OSError:
+            # [DEBUG]
+            # print(f"Warning: Failed to read {self.memories_file}. Starting with an empty memory store.")
             self.memories = {}
 
-    def _save(self) -> None:
+    def _save(self):
         """
         Writes the current cache memory to the JSON file.
         Automatically creates any missing parent directories if needed.
         """
+        # Ensure the parent directory exists before writing to the file
         self.memories_file.parent.mkdir(parents=True, exist_ok=True)
 
+        # Convert the MemoryRecord objects into dictionaries for JSON serialization
         raw_data = {
             memory_key: memory.to_dict() for memory_key, memory in self.memories.items()
         }
@@ -58,36 +87,43 @@ class MemoryStore:
         with self.memories_file.open("w", encoding="utf-8") as m:
             json.dump(raw_data, m, indent=2)
 
-    def remember(self, key: str, fact: str) -> MemoryRecord | None:
+    def remember(self, title: str, fact: str) -> MemoryRecord:
         """
         Creates a new memory record, saves it to disk, and returns the record.
 
         Args:
-            key (str): The unique identifier/summary for this memory.
+            title (str): The unique identifier/summary for this memory.
             fact (str): The detailed information to remember.
 
         Returns:
-            MemoryRecord | None: The created record, or None if the key already exists.
-        """
-        if key in self.memories:
-            return None
+            MemoryRecord: The created record.
 
-        record = MemoryRecord(key, fact, datetime.now(UTC).isoformat())
+        Raises:
+            DuplicateEntryError: If a memory with the same title already exists.
+        """
+
+        key = hash(title)
+
+        if self.memories.get(key):
+            raise DuplicateEntryError(f"Memory with title '{title}' already exists.")
+
+        record = MemoryRecord(title, fact, datetime.now(UTC).isoformat())
         self.memories[key] = record
 
         self._save()
         return record
 
-    def forget(self, key: str) -> bool:
+    def forget(self, title: str) -> bool:
         """
         Removes a specific memory by its key and updates the storage file.
 
         Args:
-            key (str): The unique identifier of the memory to delete.
+            title (str): The unique identifier of the memory to delete.
 
         Returns:
             bool: True if the memory was successfully deleted, False if it didn't exist.
         """
+        key = hash(title)
         try:
             self.memories.pop(key)
             self._save()
@@ -109,14 +145,17 @@ class MemoryStore:
 
         all_memories: list[MemoryRecord] = []
         for record in self.memories.values():
-            if clean_query in record.key.lower() or clean_query in record.fact.lower():
+            if (
+                clean_query in record.title.lower()
+                or clean_query in record.fact.lower()
+            ):
                 all_memories.append(record)
 
         return all_memories
 
-    def get_memory_context(self) -> str:
+    def get_full_memory_context(self) -> str:
         """
-        Searches for all the saved context to hand to the llm
+        Searches and compacts all the saved context to hand to the llm
 
         Returns:
             str: All the context saved separated by a line separator ("\n"), or "No memories saved yet" if the memory data is empty.
@@ -126,6 +165,6 @@ class MemoryStore:
 
         all_contexts: list[str] = []
         for record in self.memories.values():
-            all_contexts.append(f"[{record.key}]: {record.fact}")
+            all_contexts.append(f"[{record.title}]: {record.fact}")
 
         return "\n".join(all_contexts)
