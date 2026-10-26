@@ -19,7 +19,7 @@ def test_remember_saves_new_fact(empty_store: MemoryStore):
 
     # Check if 'result' is not None and contains the correct data
     assert result
-    assert result.key == test_key
+    assert result.title == test_key
     assert result.fact == test_fact
 
     # Check if the key exists in the empty_store.memories dictionary
@@ -75,7 +75,7 @@ def test_recall_finds_matching_query_case_insensitive(empty_store: MemoryStore):
     assert len(results) == 2
 
     # Check if the returned records match the expected keys
-    recalled_keys = [record.key for record in results]
+    recalled_keys = [record.title for record in results]
     assert "user_name" in recalled_keys
     assert "hobby" in recalled_keys
 

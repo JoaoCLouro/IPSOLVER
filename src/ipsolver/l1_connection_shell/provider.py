@@ -295,6 +295,13 @@ class Provider:
         connection = getattr(self, "_connection", None)
         if connection is not None:
             connection.close()
+            # Stops the Docker container if this instance started it
+            subprocess.run(
+                ["docker", "stop", "ollama"],
+                check=False,
+                capture_output=True,
+                timeout=30,
+            )
             self._connection = None
 
     def __enter__(self):
