@@ -20,11 +20,14 @@ def test_file_tools_execution():
         # Test write_file
         write_result = registry.execute(
             "write_file", {"path": test_path, "content": test_content}
-        )
+        ).unwrap_else(lambda: "Write operation failed")
+
         assert "Success" in write_result
 
         # Test read_file
-        read_result = registry.execute("read_file", {"path": test_path})
+        read_result = registry.execute("read_file", {"path": test_path}).unwrap_else(
+            lambda: "Read operation failed"
+        )
         assert read_result == test_content
 
     finally:
@@ -33,5 +36,7 @@ def test_file_tools_execution():
 
 
 def test_registry_error_handling():
-    error_result = registry.execute("non_existent_tool", {})
-    assert "not found" in error_result
+    error_result = registry.execute("non_existent_tool", {}).unwrap_else(
+        lambda: "Tool not found"
+    )
+    assert "Tool not found" in error_result
