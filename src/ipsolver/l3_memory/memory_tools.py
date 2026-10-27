@@ -1,5 +1,6 @@
-from ipsolver.l2_tools.implementations import registry
 from ipsolver.l4_memory.memory_store import MemoryStore
+
+from ipsolver.l2_tools.implementations import registry
 
 store = MemoryStore()
 
