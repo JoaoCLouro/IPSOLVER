@@ -99,7 +99,7 @@ def read_config(config_path: str):
             if line and validate_line(line):  # Only write non-empty lines
                 key, value = line.split("=")
                 key = key.capitalize()
-
+                os.environ[key] = value  # Set the environment variable
                 f.write(f"{key}={value}\n")  # Write the processed line back to the file
 
     # Process the configuration data as needed

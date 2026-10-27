@@ -3,9 +3,11 @@
 import json
 import os
 
-from ipsolver.l1_connection_shell.provider import Provider, QueryResult
+from ipsolver.l1_connection_shell.provider import Message, Provider, QueryResult
 
-from .implementations import registry  # registry global ja com tools registadas
+from ..l2_tools.implementations import (
+    registry,  # registry global ja com tools registadas
+)
 
 # env variables w fallback
 PROVIDER_TYPE = os.getenv("PROVIDER_TYPE", "ollama_local")
@@ -35,9 +37,10 @@ messages_history = [
 ]
 
 
+# TODO: refactor to only wrap the message under a payload and point to the message to answer
 # SEND MESSAGE TO MODEL
 # NEEDS HISTORY
-def send_message(messages_history: list[dict]) -> QueryResult:
+def send_message(messages_history: list[Message]) -> QueryResult:
     payload = {
         "model": OLLAMA_MODEL,
         "messages": messages_history,
