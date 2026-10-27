@@ -1,46 +1,179 @@
-# stores tools, hands schemas to loop, runs them when requested
 from collections.abc import Callable
 
 from .schema import func_to_schema
 
+"""
+About:
+This module provides a registry for tools and their corresponding OLLAMA JSON schemas.
+It allows for the registration of functions, retrieval of their schemas,
+and execution of the registered functions with specified arguments.
+Stores tools, hands schemas to loop, runs them when requested.
+"""
 
-# registo de funções de tools e os seus OLLAMA JSON schemas (usados para executa las)
+
+class ToolExecutionError(Exception):
+    """
+    Custom exception for errors during tool execution.
+
+    Attributes:
+        message (str): The error message associated with the exception.
+    """
+
+    def __init__(self, message: str):
+        super().__init__(message)
+
+    def get_message(self) -> str:
+        """
+        Returns the error message associated with the exception.
+
+        Returns:
+            str: The error message.
+        """
+        return str(self)
+
+
+class ToolExecutionSuccess:
+    """
+    Custom exception for successful tool execution.
+
+    Attributes:
+        result (str): The result of the successful tool execution.
+    """
+
+    def __init__(self, message: str):
+        self.result = message
+
+    def get_result(self) -> str:
+        """
+        Returns the result of the successful tool execution.
+
+        Returns:
+            str: The result of the tool execution.
+        """
+        return self.result
+
+
+class ToolExecutionResult:
+    """
+    Class to encapsulate the result of a tool execution.
+
+    Attributes:
+        success (bool): Indicates whether the tool execution was successful.
+        result (str): The result of the tool execution or an error message.
+
+    API:
+        - is_success(): Returns whether the tool execution was successful.
+        - unwrap(): Returns the result of the tool execution, unwrapping the success or error message.
+        - unwrap_else(default): Returns the result of the tool execution if successful, otherwise executes a given function.
+    """
+
+    def __init__(self, success: bool, result: str):
+        self.success = success
+        self.result: ToolExecutionSuccess | ToolExecutionError = (
+            ToolExecutionSuccess(result) if success else ToolExecutionError(result)
+        )
+
+    def is_success(self) -> bool:
+        """
+        Returns whether the tool execution was successful.
+
+        Returns:
+            bool: True if successful, False otherwise.
+        """
+        return self.success
+
+    def unwrap(self) -> str:
+        """
+        Returns the result of the tool execution, unwrapping the success or error message.
+
+        Returns:
+            str: The result of the tool execution.
+        """
+        if isinstance(self.result, ToolExecutionSuccess):
+            return self.result.get_result()
+        raise self.result
+
+    def unwrap_else(self, default: Callable[[], str]) -> str:
+        """
+        Returns the result of the tool execution if successful, otherwise executes a given function.
+
+        Args:
+            default (Callable[[], str]): The default function to execute if the execution was not successful.
+
+        Returns:
+            str: The result of the tool execution or the default function.
+        """
+        if isinstance(self.result, ToolExecutionSuccess):
+            return self.result.get_result()
+        return default()
+
+
 class ToolRegistry:
-    def __init__(self) -> None:
-        self._functions: dict[
-            str, Callable
-        ] = {}  # mapeamento de strings com a funçao correspondente para funcionalidade
-        self._schemas: list[dict] = []  # esquemas de cada funcionalidade
+    """
+    Tools functions and respective ollama schemas registry that allows for the registration of functions, retrieval of their schemas,
+    and execution of the registered functions with specified arguments.
 
-    # registo de uma funcao e geracao de esquema
-    def register(self, func: Callable) -> Callable:
+    """
+
+    def __init__(self) -> None:
+        # Dict to map function names to the registered functions and their corresponding schemas
+        self._functions: dict[str, Callable[..., object]] = {}
+        self._schemas: list[dict[str, object]] = []
+
+    def register(self, func: Callable[..., object]) -> Callable[..., object]:
+        """
+        Registers a function and generates its corresponding OLLAMA JSON schema.
+
+        Args:
+            func (Callable): The function to be registered.
+
+        Returns:
+            Callable: The registered function.
+        """
         schema = func_to_schema(func)
         self._functions[func.__name__] = func  # key func name, value func
         self._schemas.append(schema)
         return func
 
-    def get_schemas(self) -> list[dict]:
+    def get_schemas(self) -> list[dict[str, object]]:
+        """
+        Returns the list of registered OLLAMA JSON schemas.\
+
+        Returns:
+            list[dict[str, object]]: A list of dictionaries representing the JSON schemas of the registered functions.
+        """
         return self._schemas
 
-    # executa a funcao pedida
-    # name - nome da tool que o LLM quer correr; arguments - parametros;
-    def execute(self, name: str, arguments: dict[str, str]) -> str:
+    def execute(self, name: str, arguments: dict[str, str]) -> ToolExecutionResult:
+        """
+        Executes a registered function with the specified arguments.
+
+        Args:
+            name (str): Name of the registered function to be executed.
+            arguments (dict[str, str]): A dictionary of arguments to be passed to the function.
+
+        Returns:
+            ToolExecutionResult: The result of the function execution.
+        """
         if name not in self._functions:
-            return f"Error: Tool '{name}' not found."
+            return ToolExecutionResult(
+                False, f"Error: Function '{name}' is not registered."
+            )
 
         func = self._functions[name]
 
         try:
-            result = func(
-                **arguments
-            )  # unpacking do dicionario para funcao + arguments ex: {"a": 5, "b": 3} => func(a=5, b=3)
-            return str(result)
+            # Dictionary unpacking to call the function with the provided arguments
+            result = func(**arguments)
+            return ToolExecutionResult(True, str(result))
         except TypeError as e:
-            return f"Error: Invalid arguments for '{name}': {e}"
+            return ToolExecutionResult(
+                False, f"Error: Invalid arguments for '{name}': {e}"
+            )
         except (
             OSError,
             ValueError,
             RuntimeError,
             KeyError,
-        ) as e:  # exception geral ruff nope
-            return f"Error executing '{name}': {e}"
+        ) as e:
+            return ToolExecutionResult(False, f"Error executing '{name}': {e}")
