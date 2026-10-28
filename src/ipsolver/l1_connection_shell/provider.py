@@ -1,4 +1,5 @@
 import enum
+import os
 import subprocess
 from collections.abc import Callable
 from http import HTTPStatus
@@ -135,6 +136,20 @@ class QueryResult:
         assert self.result is not None
         return self.result
 
+    def unwrap_or_else(self, fn: Callable[[QueryError], Message]) -> Message:
+        """
+        Unwraps the QueryResult, returning the result if no error occurred, or applies a function to the error and returns the result.
+
+        Args:
+            fn (callable): A function that takes a QueryError and returns a Message.
+        Returns:
+            Message: The result of the query if no error occurred, or the result of applying the function to the error.
+        """
+        if self.err is not None:
+            return fn(self.err)
+        assert self.result is not None
+        return self.result
+
     def or_else(self, fn: Callable[[QueryError], QueryResult]) -> QueryResult:
         """
         Returns the current QueryResult if no error occurred, or applies a function to the error and returns the result.
@@ -229,6 +244,7 @@ class Provider:
         self,
         type: str,
         provider: ProviderType = ProviderType.OLLAMA,
+        model: str = os.getenv("OLLAMA_MODEL", "qwen3:4b"),
         dry_run: bool = False,
     ):
         """
@@ -237,6 +253,7 @@ class Provider:
         Args:
             type (str): The type of connection to establish.
             provider (ProviderType): Type of provider in use (OLLAMA, OPENROUTER).
+            model (str): The model to use for the connection.
             dry_run (bool): If True, does not establish a connection (used for testing).
         """
         if type in LOCAL_ALIASES:
@@ -271,6 +288,7 @@ class Provider:
             self._connection = self._establish_ollama()
             self.type = ConnectionType.LLM
             self.provider = ProviderType.OLLAMA
+            self.model = model
         # Handle cloud connection later
         else:
             self._connection = None

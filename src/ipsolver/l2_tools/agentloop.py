@@ -1,11 +1,10 @@
 import os
-from typing import Any
 
 from ipsolver.l1_connection_shell.provider import (
     Message,
     MessageRole,
     Provider,
-    ProviderType,
+    QueryError,
 )
 from ipsolver.l2_tools.registry import ToolRegistry
 
@@ -19,11 +18,13 @@ class AgentLoop:
         registry: ToolRegistry,
         default_prompt: str = "You are a helpful assistant. Use tools when they help answer the question.",
         max_iterations: int = 5,
+        max_tokens: int = 8192,
     ):
         self.client = client
         self.registry = registry
         self.default_prompt = default_prompt
         self.max_iterations = max_iterations
+        self.max_tokens = max_tokens
 
     def run(self, user_input: str, history: list[Message]) -> Message:
         """
@@ -40,56 +41,40 @@ class AgentLoop:
         messages.append(Message(role=MessageRole.USER, content=user_input))
 
         for _ in range(self.max_iterations):
-            self._call_model(
-                messages, self.registry.get_schemas()
-            )  # only to satisfy uv!!! Need catch this output to a variable
+            try:
+                response = self.client.query(
+                    messages, self.registry.get_schemas()
+                ).unwrap()
+            except QueryError as e:
+                return Message(
+                    role=MessageRole.SYSTEM,
+                    content=f"Error occurred while querying the client: {e}",
+                )
+            messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
 
-            # Process response
+            if response.message.tool_call:
+                for tc in response.message.tool_call:
+                    tool_name = tc.name
+                    tool_args = tc.arguments
+                    tool = self.registry.get_tool(tool_name)
+                    if not tool:
+                        return Message(
+                            role=MessageRole.SYSTEM,
+                            content=f"Tool '{tool_name}' not found in registry.",
+                        )
+                    tool_response = tool.execute(tool_args)
+                    messages.append(
+                        Message(role=MessageRole.TOOL, content=str(tool_response))
+                    )
 
-    def _call_model(
-        self, messages: list[Message], tools: list[dict[str, object]]
-    ) -> dict[str, Any]:
-        """
-        Determines what provider type to call
-
-        Args:
-            messages (list[Message]): The conversation history
-            tools (list[dict[str, object]]): The registry tools available to use
-
-        Returns:
-            dict[str, Any]: Message with specified parameters
-        """
-
-        if self.client.provider == ProviderType.OLLAMA:
-            return self._call_ollama(messages, tools)
-        return self._call_open_router(messages, tools)
-
-    def _call_ollama(
-        self, messages: list[Message], tools: list[dict[str, object]]
-    ) -> dict[str, Any]:
-        """
-        Processes the Messages and tools registry for the Ollama model standard and executes a query to it.
-
-        Args:
-            messages (list[Message]): The conversation history
-            tools (list[dict[str, object]]): The registry tools available to use
-
-        Returns:
-            dict[str, Any]: Message with specified parameters
-        """
-        # TODO
-
-    def _call_open_router(
-        self, messages: list[Message], tools: list[dict[str, object]]
-    ) -> dict[str, Any]:
-        """
-        Processes the Messages and tools registry for the open router standard standard and executes a query to it.
-
-        Args:
-            messages (list[Message]): The conversation history
-            tools (list[dict[str, object]]): The registry tools available to use
-
-        Returns:
-            dict[str, Any]: Message with specified parameters
-        """
-        # TODO
+            else:
+                break
+            # Return the final response after processing
+        return (
+            messages[-1]
+            if messages
+            else Message(
+                role=MessageRole.HARNESS,
+                content="Command executed successfully, but no response was generated.",
+            )
+        )
