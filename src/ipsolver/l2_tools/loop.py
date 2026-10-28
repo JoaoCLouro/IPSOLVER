@@ -5,7 +5,7 @@ import os
 
 from ipsolver.l1_connection_shell.provider import Message, Provider, QueryResult
 
-from ..l2_tools.implementations import (
+from .implementations import (
     registry,  # registry global ja com tools registadas
 )
 

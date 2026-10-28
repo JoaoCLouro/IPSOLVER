@@ -1,4 +1,4 @@
-from .provider import Message, MessageRole, Provider, QueryError
+from ..l1_connection_shell.provider import Message, MessageRole, Provider, QueryError
 
 EXIT_COMMANDS = ["exit", "quit"]
 SUPPORTED_COMMANDS = []

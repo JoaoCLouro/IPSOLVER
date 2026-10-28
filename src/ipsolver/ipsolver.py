@@ -3,8 +3,9 @@ import re
 import sys
 from enum import Enum
 
-from ipsolver.l1_connection_shell import provider, repl
+from ipsolver.l1_connection_shell import provider
 from ipsolver.l1_connection_shell.provider import Provider
+from ipsolver.l2_tools import repl
 
 LOCAL_ALIASES = provider.LOCAL_ALIASES
 CLOUD_ALIASES: set[str] = getattr(provider, "CLOUD_ALIASES", {"cloud"})
