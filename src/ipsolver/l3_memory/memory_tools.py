@@ -1,4 +1,4 @@
-from ipsolver.l4_memory.memory_store import MemoryStore
+from ipsolver.l4_memory.memory_store import DuplicateEntryError, MemoryStore
 
 from ipsolver.l2_tools.implementations import registry
 
@@ -19,9 +19,11 @@ def remember(key: str, fact: str) -> str:
     Returns:
         A string confirming the memory was successfully saved, or an error message if the key exists.
     """
-    if store.remember(key, fact):
+    try:
+        store.remember(key, fact)
         return f"Successfully saved the fact '{fact}' (for key '{key}')."
-    return f"Error saving the fact '{fact}': the key '{key}' already exists."
+    except DuplicateEntryError:
+        return f"Error saving the fact '{fact}': the key '{key}' already exists."
 
 
 @registry.register
