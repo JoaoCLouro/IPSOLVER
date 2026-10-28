@@ -27,6 +27,11 @@ class ConnectionType(enum.Enum):
     ERROR = "ERROR"
 
 
+class ProviderType(enum.Enum):
+    OLLAMA = "OLLAMA"
+    OPENROUTER = "OPENROUTER"
+
+
 class MessageRole(enum.Enum):
     HARNESS = 7869
     SANDBOX = 7868
@@ -213,18 +218,25 @@ class Provider:
 
     Attributes:
         type (ConnectionType): The type of connection (LLM, SANDBOX, or ERROR).
+        provider (ProviderType): Type of provider in use (OLLAMA, OPENROUTER).
 
     API:
         query(url: str, message: Message) -> QueryResult: Sends a query to the service and returns the result.
         destroy() -> None: Closes the connection and cleans up resources.
     """
 
-    def __init__(self, type: str, dry_run: bool = False):
+    def __init__(
+        self,
+        type: str,
+        provider: ProviderType = ProviderType.OLLAMA,
+        dry_run: bool = False,
+    ):
         """
         Initializes the Provider with the specified connection type.
 
         Args:
             type (str): The type of connection to establish.
+            provider (ProviderType): Type of provider in use (OLLAMA, OPENROUTER).
             dry_run (bool): If True, does not establish a connection (used for testing).
         """
         if type in LOCAL_ALIASES:
@@ -258,6 +270,7 @@ class Provider:
 
             self._connection = self._establish_ollama()
             self.type = ConnectionType.LLM
+            self.provider = ProviderType.OLLAMA
         # Handle cloud connection later
         else:
             self._connection = None
