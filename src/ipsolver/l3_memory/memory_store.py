@@ -51,8 +51,7 @@ class MemoryStore:
             path_to_file (str): The file path where the JSON data will be saved.
         """
         self._memories_file = Path(path_to_file)
-        # Hashed dict with a key as a hash of the title filed in the `MemoryRecord` and the value as the `MemoryRecord` object itself.
-        self._memories: dict[int, MemoryRecord] = {}
+        self._memories: dict[str, MemoryRecord] = {}
         self._load()
 
     def _load(self):
@@ -69,12 +68,11 @@ class MemoryStore:
         try:
             with self._memories_file.open("r", encoding="utf-8") as m:
                 # Load the raw JSON data into a dictionary
-                # (dict [str, dict[str, str]] corresponds to a dictionary with string key as the hash of the title
                 # and the inner dictionary as the MemoryRecord data).
                 raw_data: dict[str, dict[str, str]] = json.load(m)
                 # Convert the raw data into MemoryRecord objects and store them in the _memories dictionary.
-                self._memories: dict[int, MemoryRecord] = {
-                    int(key): MemoryRecord(
+                self._memories: dict[str, MemoryRecord] = {
+                    key: MemoryRecord(
                         title=record["title"],
                         fact=record["data"],
                         created_at=record["created_at"],
@@ -122,14 +120,11 @@ class MemoryStore:
         Raises:
             DuplicateEntryError: If a memory with the same title already exists.
         """
-
-        key = hash(title)
-
-        if self._memories.get(key):
+        if self._memories.get(title):
             raise DuplicateEntryError(f"Memory with title '{title}' already exists.")
 
         record = MemoryRecord(title, fact, datetime.now(UTC).isoformat())
-        self._memories[key] = record
+        self._memories[title] = record
 
         self._save()
         return record
@@ -144,9 +139,8 @@ class MemoryStore:
         Returns:
             bool: True if the memory was successfully deleted, False if it didn't exist.
         """
-        key = hash(title)
         try:
-            self._memories.pop(key)
+            self._memories.pop(title)
             self._save()
             return True
         except KeyError:
