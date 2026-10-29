@@ -44,7 +44,20 @@ class AgentLoop:
             try:
                 response = self.client.query(
                     messages, self.registry.get_schemas()
-                ).unwrap()
+                ).unwrap_or_else(
+                    # Retry query once if the first attempt fails
+                    lambda _: self.client.query(
+                        messages,
+                        self.registry.get_schemas(),
+                    ).unwrap_or_else(
+                        # If the second attempt also fails, return an error message
+                        lambda _: Message(
+                            role=MessageRole.SYSTEM,
+                            content="Error: Unable to generate a response after retrying.",
+                        )
+                    )
+                )
+
             except QueryError as e:
                 return Message(
                     role=MessageRole.SYSTEM,
@@ -52,23 +65,9 @@ class AgentLoop:
                 )
             messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
 
-            if response.message.tool_call:
-                for tc in response.message.tool_call:
-                    tool_name = tc.name
-                    tool_args = tc.arguments
-                    tool = self.registry.get_tool(tool_name)
-                    if not tool:
-                        return Message(
-                            role=MessageRole.SYSTEM,
-                            content=f"Tool '{tool_name}' not found in registry.",
-                        )
-                    tool_response = tool.execute(tool_args)
-                    messages.append(
-                        Message(role=MessageRole.TOOL, content=str(tool_response))
-                    )
+            # Execute tools if the response contains tool calls
+            # TODO: Implement tool execution logic here
 
-            else:
-                break
             # Return the final response after processing
         return (
             messages[-1]

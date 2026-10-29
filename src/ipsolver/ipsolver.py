@@ -3,12 +3,16 @@ import re
 import sys
 from enum import Enum
 
+from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 from ipsolver.l1_connection_shell import provider
 from ipsolver.l1_connection_shell.provider import Provider
 from ipsolver.l2_tools import repl
+from ipsolver.l2_tools.agentloop import AgentLoop
+from ipsolver.l2_tools.implementations import registry
 
 LOCAL_ALIASES = provider.LOCAL_ALIASES
 CLOUD_ALIASES: set[str] = getattr(provider, "CLOUD_ALIASES", {"cloud"})
+
 
 DEFAULT_CONFIG_PATH = "config"  # Temporary default config path, can be changed later
 
@@ -40,6 +44,12 @@ def main():
     If no configuration path is provided, it defaults to a predefined path. The function then prints a goodbye message.
 
     Runs the application based on the provided mode and configuration path.
+
+    ENV VARIABLES REQUIRED:
+    - OLLAMA_LOCAL_URL: The URL for the local Ollama server.
+    - SANDBOX_LOCAL_URL: The URL for the local Sandbox server.
+    - MAX_TOKENS: The maximum number of tokens for the agent loop (default is 8192).
+
     """
     run_info = parse_args(sys.argv[1:])
     if not run_info.path_exists():
@@ -54,8 +64,12 @@ def main():
 
     read_config(run_info.config_path)
 
-    provider = Provider(str(run_info.mode))
-    repl.run_repl(provider)
+    agentloop = AgentLoop(
+        client=Provider(str(run_info.mode)),
+        registry=registry,
+        max_tokens=int(os.getenv("MAX_TOKENS", str(8192))) or 8192,
+    )
+    repl.run_repl(agentloop)
 
 
 def parse_args(args: list[str]) -> RunInfo:
@@ -103,7 +117,10 @@ def read_config(config_path: str):
                 os.environ[key] = value  # Set the environment variable
                 f.write(f"{key}={value}\n")  # Write the processed line back to the file
 
-    # Process the configuration data as needed
+    # Sets the OLLAMA_LOCAL_URL and SANDBOX_LOCAL_URL environment variables
+    os.environ["OLLAMA_LOCAL_URL"] = OLLAMA_LOCAL_URL
+    os.environ["SANDBOX_LOCAL_URL"] = SANDBOX_LOCAL_URL
+
     print("Configuration loaded successfully.")
 
 
