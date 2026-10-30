@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 OLLAMA_LOCAL_URL = os.getenv("OLLAMA_LOCAL_URL", "http://localhost:11434")
 SANDBOX_LOCAL_URL = os.getenv("SANDBOX_LOCAL_URL", "http://localhost:8080")
@@ -14,3 +15,7 @@ TYPE_MAP: dict[type, str] = {
 }
 
 WORKSPACE_PATH = os.getenv("WORKSPACE_PATH", "/workspace")
+
+ROOT = next(
+    p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").exists()
+)

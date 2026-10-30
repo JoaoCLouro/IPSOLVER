@@ -25,6 +25,8 @@ def await_connections():
     Serves the sandbox container awaiting for connections from the harness.
     Service will be terminated when the container receives a SIGTERM signal.
     """
+
+    # Make sure this method runs on the container's main thread, as signal handling is only allowed in the main thread.
     port = SANDBOX_PORT
 
     server = ThreadingHTTPServer(("0.0.0.0", int(port)), _Handler)

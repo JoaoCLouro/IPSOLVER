@@ -1,16 +1,16 @@
 import enum
+import json
 import os
 import subprocess
 from collections.abc import Callable
 from http import HTTPStatus
 from http import client as HTTPClient
-from pathlib import Path
 
 import httpx
 from attr import dataclass
 from ollama import ChatResponse, Client, ResponseError
 
-from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
+from ipsolver.defaults import OLLAMA_LOCAL_URL, ROOT, SANDBOX_LOCAL_URL
 
 """
     A module for managing connections to different types of services.
@@ -19,9 +19,6 @@ from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
     The module includes error handling and result unwrapping for query responses.
 """
 
-ROOT = next(
-    p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").exists()
-)
 
 LOCAL_ALIASES = ["ollama_local", "local"]
 CLOUD_ALIASES = ["ollama_cloud", "cloud"]
@@ -144,13 +141,8 @@ class QueryResult:
         finish_reason (str): The reason for finishing the query.
 
     API:
-        unwrap() -> Message | QueryError: Unwraps the QueryResult, returning the result if no error occurred, or raising the error if it did.
-        or_else(fn: Callable[[QueryError], QueryResult]) -> QueryResult: Returns the current QueryResult if no error occurred, or applies a function to the error and returns the result.
-        is_ok() -> bool: Checks if the query result is OK (i.e., no error occurred).
-        is_error() -> bool: Checks if the query result contains an error.
-        map(func: Callable[[Any], Any]) -> QueryResult: Applies a function to the result of the query if no error occurred.
-        map_err(func: Callable[[QueryError], QueryError]) -> QueryResult: Applies a function to the error of the query if an error occurred.
-        inspect_err(fn: Callable[[QueryError], Any]) -> Any: Applies a function to the error for inspection purposes.
+        - unwrap_or_else(fn: Callable[[QueryError], Message]) -> Message: Unwraps the result or applies a function to the error.
+        - map_err(func: Callable[[QueryError], QueryError]) -> QueryResult: Applies a function to the error and returns a new QueryResult.
     """
 
     def __init__(
@@ -438,29 +430,60 @@ class SandBox:
                 self._owns_container = False
             self._connection = None
 
-    def _send_request(
-        self,
-    ):
+    def query(self, message: Message) -> QueryResult:
         """
-        Sends a request to the sandbox server and returns the result.
+        Sends a query to the sandbox server.
 
         Args:
-            fn (str): The function to execute in the sandbox.
-            args (dict): The arguments for the function.
-            tool_schemas (list[dict]): The schemas of the tools available.
+            message (Message): The message to send.
 
         Returns:
             QueryResult: The result of the query.
         """
-        # TODO: Implement the logic to send a request to the sandbox server and return the result.
+        if not hasattr(self, "_connection") or self._connection is None:
+            return QueryResult(
+                "", HTTPStatus.SERVICE_UNAVAILABLE, "No connection established."
+            )
 
-    def _close_connection(self) -> None:
-        """
-        Closes the connection to the sandbox server.
-        """
-        if self._connection is not None:
-            self._connection.close()
-            self._connection = None
+        # Prepare the request payload
+        payload: dict[str, object] = {
+            "role": WIRE_ROLE[message.role],
+            "content": message.content,
+            "tool_calls": [
+                {"function": {"name": c.name, "arguments": c.arguments}}
+                for c in message.tool_calls
+            ],
+            "tool_name": message.tool_name,
+        }
+
+        # Send the request to the sandbox server
+        try:
+            self._connection.request(
+                "POST",
+                "/query",
+                body=json.dumps(payload),
+                headers={"Content-Type": "application/json"},
+            )
+            response = self._connection.getresponse()
+            response_data = json.loads(response.read())
+            return QueryResult(
+                response_data.get("result", ""),
+                response.status,
+                response_data.get("reason", ""),
+                MessageRole.HARNESS,
+                tool_calls=tuple(
+                    ToolCall(c["function"]["name"], c["function"]["arguments"])
+                    for c in response_data.get("tool_calls", [])
+                ),
+                thinking=response_data.get("thinking"),
+                prompt_tokens=response_data.get("prompt_tokens", 0),
+                completion_tokens=response_data.get("completion_tokens", 0),
+                finish_reason=response_data.get("finish_reason", ""),
+            )
+        except HTTPClient.HTTPException as e:
+            return QueryResult(
+                "", HTTPStatus.INTERNAL_SERVER_ERROR, str(e), MessageRole.SYSTEM
+            )
 
     # ==========================
     # Static Helper functions
