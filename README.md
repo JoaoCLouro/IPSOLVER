@@ -12,22 +12,31 @@ In the current stage of this project there are 3 main containers:
 * **`Ollama`**: The container where the Ollama server is being run on;
 * **`SandBox`**: The working environment for the harness to test and execute commands;
 
-The following sections explain a each container a bit deeper.
+The following sections explain each container a bit deeper.
 
 ---
 
 ### Harness
 
-This application.
+Application container running the core services.
+Communicates with the [Sandbox](#sandbox) on port 8080.
+Communicates with the [Ollama](#ollama) on port 11434.
+
+Handles the prompts by the user, forwarding them formatted to the LLM interface in use.
+Receives the following response by the LLM and decides what to do:
+
+- call tools on arguments;
+- re-messages the LLM (on faults);
+- sends the message to the user (if final);
 
 ---
 
 ### Ollama
 
 The LLM server.
+Answers to the requests sent by the [Harness](#harness) and returns a response Message (see [Messages](#messages) section)
 
 Ollama API Docs:
-
 - https://github.com/ollama/ollama/blob/main/docs/api.md (Old)
 - https://docs.ollama.com/api/openai-compatibility#/v1/chat/completions (New)
 
@@ -36,10 +45,26 @@ Ollama API Docs:
 ### Sandbox
 
 An isolated runtime environment for the agent, separated from the host.
+Receives POST and GET requests to execute commands or return info about itself, respectively.
+
+The sandbox is served through as soon as its container is built and stops before destruction. This operations are managed through a `ThreadingHTTPServer` class via a `signal` to shutdown.
+While serving, uses a `BaseHTTPRequestHandler` sub-class to handle and parse Http messages and dispatch them to an executer that runs the predetermined registries on separate threads to easily detect and kill faulty processes.
+After an execution, the handler class returns a [Message](#messages) containing the result and the status of the exit of the given function with the given parameters execution. This message is then parsed and sent to the LLM interface.
 
 ---
 
-## Motives
+## Messages
+
+The messaging format is preset between the [Harness](#harness) and the each LLM interface (see [Ollama](#ollama)), but the messaging standard between the harness and the [Sandbox](#sandbox) was set by the group.
+
+### Harness -> Ollama
+
+### Ollama -> Harness
+
+### Harness -> Sandbox
+
+### Sandbox -> Harness
+
 
 ---
 

@@ -68,6 +68,48 @@ class Message:
         role (MessageRole): The role of the message sender.
         tool_calls (tuple[ToolCall, ...]): A tuple of tool calls associated with the message.
         tool_name (str | None): The name of the tool associated with the message, if any.
+
+
+    Message Structure:
+        Harness -> OLLAMA:
+            {
+                "role": "assistant",
+                "content": request/prompt text,
+                "tool_calls": [ # optional, only present if the model requests a tool call
+                    {
+                        "function": {
+                            "name": "tool_name",
+                            "arguments": {"arg1": "value1", "arg2": "value2"}
+                        }
+                    }
+                ]
+            }
+        OLLAMA -> Harness:
+            {
+                "role": "assistant",
+                "content": response text,
+                "tool_calls": [ # empty if no tool calls were requested
+                    {
+                        "function": {
+                            "name": "tool_name",
+                            "arguments": {"arg1": "value1", "arg2": "value2"}
+                        }
+                    }
+                ]
+            }
+        Harness -> SANDBOX:
+            {
+                "role": "tool",
+                "content": "Tool execution result",
+                "tool_name": "tool_name"
+            }
+
+        SANDBOX -> Harness:
+            {
+                "role": "tool",
+                "content": "Tool execution result",
+                "tool_name": "tool_name"
+            }
     """
 
     def __init__(

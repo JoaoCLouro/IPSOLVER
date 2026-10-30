@@ -5,6 +5,7 @@ from ipsolver.l1_connection_shell.provider import (
     MessageRole,
     Provider,
     QueryError,
+    SandBox,
 )
 from ipsolver.l2_tools.registry import ToolRegistry
 
@@ -15,12 +16,14 @@ class AgentLoop:
     def __init__(
         self,
         client: Provider,
+        sandbox: SandBox,
         registry: ToolRegistry,
         default_prompt: str = "You are a helpful assistant. Use tools when they help answer the question.",
         max_iterations: int = 5,
         max_tokens: int = 8192,
     ):
         self.client = client
+        self.sandbox = sandbox
         self.registry = registry
         self.default_prompt = default_prompt
         self.max_iterations = max_iterations
@@ -65,9 +68,7 @@ class AgentLoop:
                 )
             messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
 
-            # Execute tools if the response contains tool calls
-            # TODO: Implement tool execution logic here
-
+            self.sandbox.query()
             # Return the final response after processing
         return (
             messages[-1]
