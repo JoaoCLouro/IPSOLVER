@@ -120,6 +120,18 @@ class ToolRegistry:
         self._functions: dict[str, Callable[..., object]] = {}
         self._schemas: list[dict[str, object]] = []
 
+    def get(self, name: str) -> Callable[..., object] | None:
+        """
+        Retrieves a registered function by its name.
+
+        Args:
+            name (str): The name of the registered function.
+
+        Returns:
+            Callable[..., object] | None: The registered function if found, otherwise None.
+        """
+        return self._functions.get(name) or None
+
     def register(self, func: Callable[..., object]) -> Callable[..., object]:
         """
         Registers a function and generates its corresponding OLLAMA JSON schema.

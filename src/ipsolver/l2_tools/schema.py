@@ -2,6 +2,8 @@ import inspect
 from collections.abc import Callable
 from typing import get_type_hints
 
+from ipsolver.defaults import TYPE_MAP
+
 # from pydantic import BaseModel
 
 
@@ -16,17 +18,6 @@ https://docs.ollama.com/capabilities/structured-outputs#python-2
 
 The current version is a manual implementation.
 """
-
-
-# mapping of python types to JSON schema types
-TYPE_MAP: dict[type, str] = {
-    str: "string",
-    int: "integer",
-    float: "number",
-    bool: "boolean",
-    list: "array",
-    dict: "object",
-}
 
 
 def func_to_schema(func: Callable[..., object]) -> dict[str, object]:

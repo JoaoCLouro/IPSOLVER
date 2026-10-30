@@ -11,7 +11,6 @@ from attr import dataclass
 from ollama import ChatResponse, Client, ResponseError
 
 from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
-from ipsolver.l2_tools.implementations import ToolRegistry, registry
 
 """
     A module for managing connections to different types of services.
@@ -479,17 +478,3 @@ class SandBox:
         host, port = SANDBOX_LOCAL_URL.replace("http://", "", 1).split(":", 1)
         h = HTTPClient.HTTPConnection(host, int(port))
         return h
-
-    @staticmethod
-    def _await_command(tools: ToolRegistry = registry) -> Message:
-        """
-        Awaits the completion of a command sent to the sandbox server.
-
-        Args:
-            fn (Callable): A function that sends a command to the sandbox server and returns a QueryResult.
-
-        Returns:
-            QueryResult: The result of the command execution.
-        """
-
-        # TODO: Implement the logic to await the completion of a command sent to the sandbox server and return the result.
