@@ -84,6 +84,7 @@ def dispatch(tools: ToolRegistry, name: str, args: dict[str, str]) -> tuple[int,
 def _parse(raw: bytes) -> tuple[str, dict[str, object]]:
     """
     Parses the raw bytes of a request into a function name and its arguments.
+    Expects the request to be a JSON object with "name" and "arguments" keys.
 
     Args:
         raw (bytes): The raw bytes of the request.

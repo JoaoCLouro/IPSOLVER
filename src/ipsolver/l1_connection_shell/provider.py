@@ -99,9 +99,8 @@ class Message:
             }
         Harness -> SANDBOX:
             {
-                "role": "tool",
-                "content": "Tool execution result",
-                "tool_name": "tool_name"
+                "name": "tool_name",
+                "arguments": "Tool arguments",
             }
 
         SANDBOX -> Harness:
@@ -193,7 +192,6 @@ class QueryResult:
         error: int,
         reason: str,
         role: MessageRole = MessageRole.SYSTEM,
-        *,
         tool_calls: tuple[ToolCall, ...] = (),
         thinking: str | None = None,
         prompt_tokens: int = 0,
@@ -488,21 +486,19 @@ class SandBox:
             )
 
         # Prepare the request payload
+        # The payload has the expected fields of the sandbox server:
+        # name and arguments for the tool call, along with all tools available in the sandbox.
+        # The sandbox server will execute the tool call and return the result.
         payload: dict[str, object] = {
-            "role": WIRE_ROLE[message.role],
-            "content": message.content,
-            "tool_calls": [
-                {"function": {"name": c.name, "arguments": c.arguments}}
-                for c in message.tool_calls
-            ],
-            "tool_name": message.tool_name,
+            "name": message.tool_name,
+            "arguments": message.content,
         }
 
         # Send the request to the sandbox server
         try:
             self._connection.request(
                 "POST",
-                "/query",
+                "/execute",
                 body=json.dumps(payload),
                 headers={"Content-Type": "application/json"},
             )

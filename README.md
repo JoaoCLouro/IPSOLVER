@@ -57,14 +57,73 @@ After an execution, the handler class returns a [Message](#messages) containing 
 
 The messaging format is preset between the [Harness](#harness) and the each LLM interface (see [Ollama](#ollama)), but the messaging standard between the harness and the [Sandbox](#sandbox) was set by the group.
 
+All `Messages` here described assume the usage of the message class with each key field values attributed to the respective attribute field on the constructor.
+
 ### Harness -> Ollama
+
+Messages between the Harness and the Ollama local server are standardized under this specific structure:
+
+```python
+{
+    "role": "assistant",
+    "content": request/prompt text,
+    "tool_calls": [ # optional, only present if the model requests a tool call
+        {
+            "function": {
+                "name": "tool_name",
+                "arguments": {"arg1": "value1", "arg2": "value2"}
+            }
+        }
+    ]
+}
+```
 
 ### Ollama -> Harness
 
+Messages between the Ollama local server and the Harness assume the standard [ChatResponse](https://github.com/ollama/ollama-python) structure and are then wrapped around a `query` method under the `Provider` class on the `provider.py` file for simpler handling of messaging/querying the LLM interface of choice.
+
 ### Harness -> Sandbox
+
+Messages between the Harness and the Sandbox are not standardized outside of this project by any other constraint factors (such as a library like ollama) so the group accorded on the following format, for similarity with ollama's and for ease of building and parsing with libs like [pydantic](https://pydantic.dev/docs/validation/latest/api/pydantic/base_model/):
+
+```python
+{
+    "HTTP Method (i.e. POST)",
+    "url (i.e. execute),"
+    {
+        "name": "Tool name"'
+        "arguments": "Function arguments",
+    },
+    "Headers (i.e. Content-type = /application-json)"
+}
+```
+
 
 ### Sandbox -> Harness
 
+This messaging structure followed the same approach and decision behind the previous section. AS it requires some more fields and was by nature a result of an operation that could fail, we decided that it should be send wrapped around one of our costume types: a `QueryResult` type that could be unwrapped using an `unwrap` method or an `unwrap_or_else` method in case the result is an `QueryError` type:
+
+```python
+    class QueryResult(
+        result: str,
+        error: int,
+        reason: str,
+        role: MessageRole = MessageRole.SYSTEM,
+        tool_calls: tuple[ToolCall, ...] = (),
+        thinking: str | None = None,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        finish_reason: str = "",
+    ):
+        self.err = QueryError(error, reason) if error != HTTPStatus.OK.value else None
+        self.result = (
+            Message(role, result, tool_calls=tool_calls) if self.err is None else None
+        )
+        self.thinking = thinking
+        self.prompt_tokens = prompt_tokens
+        self.completion_tokens = completion_tokens
+        self.finish_reason = finish_reason
+```
 
 ---
 
