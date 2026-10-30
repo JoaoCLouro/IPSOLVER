@@ -5,13 +5,13 @@ from collections.abc import Callable
 from http import HTTPStatus
 from http import client as HTTPClient
 from pathlib import Path
-from typing import Any
 
 import httpx
 from attr import dataclass
 from ollama import ChatResponse, Client, ResponseError
 
 from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
+from ipsolver.l2_tools.implementations import ToolRegistry, registry
 
 """
     A module for managing connections to different types of services.
@@ -176,21 +176,6 @@ class QueryResult:
         self.completion_tokens = completion_tokens
         self.finish_reason = finish_reason
 
-    def unwrap(self) -> Message:
-        """
-        Unwraps the QueryResult, returning the result if no error occurred, or raising the error if it did.
-
-        Raises
-            QueryError: If an error occurred during the query.
-
-        Returns:
-            Message | QueryError: The result of the query if no error occurred.
-        """
-        if self.err is not None:
-            raise self.err
-        assert self.result is not None
-        return self.result
-
     def unwrap_or_else(self, fn: Callable[[QueryError], Message]) -> Message:
         """
         Unwraps the QueryResult, returning the result if no error occurred, or applies a function to the error and returns the result.
@@ -204,53 +189,6 @@ class QueryResult:
             return fn(self.err)
         assert self.result is not None
         return self.result
-
-    def or_else(self, fn: Callable[[QueryError], QueryResult]) -> QueryResult:
-        """
-        Returns the current QueryResult if no error occurred, or applies a function to the error and returns the result.
-
-        Args:
-            fn (callable): A function that takes a QueryError and returns a QueryResult.
-
-        Returns:
-            QueryResult: The current QueryResult if no error occurred, or the result of applying the function to the error.
-        """
-        if self.err is None:
-            return self
-        return fn(self.err)
-
-    def is_ok(self) -> bool:
-        """
-        Checks if the query result is OK (i.e., no error occurred).
-
-        Returns:
-            bool: True if the query was successful, False otherwise.
-        """
-        return self.err is None
-
-    def is_error(self) -> bool:
-        """
-        Checks if the query result contains an error.
-
-        Returns:
-            bool: True if an error occurred during the query, False otherwise.
-        """
-        return self.err is not None
-
-    def map(self, func: Callable[[Any], Any]) -> QueryResult:
-        """
-        Applies a function to the result of the query if no error occurred.
-
-        Args:
-            func (callable): A function to apply to the result.
-
-        Returns:
-            QueryResult: A new QueryResult with the function applied to the result, or the original error.
-        """
-        if self.err is not None:
-            return self
-        assert self.result is not None
-        return QueryResult(func(self.result), HTTPStatus.OK.value, "")
 
     def map_err(self, func: Callable[[QueryError], QueryError]) -> QueryResult:
         """
@@ -267,20 +205,6 @@ class QueryResult:
         new_error = func(self.err)
         assert new_error is not None
         return QueryResult("", new_error.error_code, new_error.reason)
-
-    def inspect_err(self, fn: Callable[[QueryError], Any]) -> Any:
-        """
-        Applies a function to the error for inspection purposes.
-
-        Args:
-            fn (callable): A function to apply to the error.
-
-        Returns:
-            Any: The result of applying the function to the error, or `None` if no error occurred.
-        """
-        if self.err is not None:
-            return fn(self.err)
-        return None
 
 
 class Provider:
@@ -515,19 +439,6 @@ class SandBox:
                 self._owns_container = False
             self._connection = None
 
-    def exec_command(self, message: Message) -> QueryResult:
-        """
-        Sends a request to the sandbox server and returns the result.
-
-        Args:
-            message (Message): The message to send.
-
-        Returns:
-            QueryResult: The result of the query.
-        """
-        assert self._connection is not None, "Connection has not been established."
-        return self._send_request(message.content)
-
     def _send_request(
         self,
     ):
@@ -568,3 +479,17 @@ class SandBox:
         host, port = SANDBOX_LOCAL_URL.replace("http://", "", 1).split(":", 1)
         h = HTTPClient.HTTPConnection(host, int(port))
         return h
+
+    @staticmethod
+    def _await_command(tools: ToolRegistry = registry) -> Message:
+        """
+        Awaits the completion of a command sent to the sandbox server.
+
+        Args:
+            fn (Callable): A function that sends a command to the sandbox server and returns a QueryResult.
+
+        Returns:
+            QueryResult: The result of the command execution.
+        """
+
+        # TODO: Implement the logic to await the completion of a command sent to the sandbox server and return the result.
