@@ -4,7 +4,7 @@ The present readme contains all relevant information. Additional helper document
 
 # Environments Relations
 
-## Existing containers
+## **Existing containers**
 
 In the current stage of this project there are 3 main containers:
 
@@ -37,8 +37,11 @@ The LLM server.
 Answers to the requests sent by the [Harness](#harness) and returns a response Message (see [Messages](#messages) section)
 
 Ollama API Docs:
-- https://github.com/ollama/ollama/blob/main/docs/api.md (Old)
-- https://docs.ollama.com/api/openai-compatibility#/v1/chat/completions (New)
+
+* [ollama's official page](https://ollama.com/)
+* [ollama's python lib](https://github.com/ollama/ollama-python)
+* [ollama's GitHub page](https://github.com/ollama/ollama)
+* [ollama's tool calling rules](https://docs.ollama.com/capabilities/tool-calling)
 
 ---
 
@@ -53,7 +56,7 @@ After an execution, the handler class returns a [Message](#messages) containing 
 
 ---
 
-## Messages
+## **Messages**
 
 The messaging format is preset between the [Harness](#harness) and the each LLM interface (see [Ollama](#ollama)), but the messaging standard between the harness and the [Sandbox](#sandbox) was set by the group.
 
@@ -124,6 +127,24 @@ This messaging structure followed the same approach and decision behind the prev
         self.completion_tokens = completion_tokens
         self.finish_reason = finish_reason
 ```
+
+---
+
+## **Interaction Loops**
+
+The main interaction is divided in two loops AN [REPL](#repl) (Read-Eval Print Loop) and an [Agent Loop](#agent-loop).
+The direct communication is managed through the repl and actual reasoning and LLM interaction is done on the agentloop.
+Separating concerns this way enables to run multiple agentloops at the same time while not stopping execution on any new chat start. It also enables more secure communication with all the internal messaging hidden through this layer of abstraction.
+
+The following sections go a bit deeper on each of this loops responsibilities and implementation details.
+
+### REPL
+
+To be continued
+
+### Agent Loop
+
+To be continued
 
 ---
 
