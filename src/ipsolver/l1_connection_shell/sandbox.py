@@ -174,6 +174,8 @@ def _coerce(name: str, value: object, json_type: str) -> object:
 def coerce_args(schema: dict[str, Any], args: dict[str, object]) -> dict[str, object]:
     """
     Checks argument names and converts values to the types the schema declares.
+    Every problem found is reported in a single error, so the model can fix its
+    call in one round trip.
 
     Args:
         schema (dict[str, str]): The JSON schema of the function.
@@ -187,14 +189,28 @@ def coerce_args(schema: dict[str, Any], args: dict[str, object]) -> dict[str, ob
     """
     params = schema["function"]["parameters"]
     types = {n: spec["type"] for n, spec in params["properties"].items()}
+    required = params.get("required", [])
+    problems: list[str] = []
+
     # Check for unexpected arguments and missing required arguments
     if unknown := sorted(set(args) - set(types)):
-        raise ToolExecutionError(
-            f"unexpected arguments {unknown}; expected {sorted(types)}"
-        )
+        problems.append(f"unexpected arguments {unknown}; expected {sorted(types)}")
     # Check for missing required arguments
-    if missing := [n for n in params["required"] if n not in args]:
-        raise ToolExecutionError(f"missing required arguments {missing}")
+    if missing := [n for n in required if args.get(n) is None]:
+        problems.append(f"missing required arguments {missing}")
+
+    convert: dict[str, object] = {}
+    for name, value in args.items():
+        if name not in types or value is None:
+            # Ignore unexpected arguments and missing required arguments
+            continue
+        try:
+            convert[name] = _coerce(name, value, types[name])
+        except ToolExecutionError as e:
+            problems.append(str(e))
+
+    if problems:
+        raise ToolExecutionError("; ".join(problems))
     # Coerce each argument to the expected type
     return {n: _coerce(n, v, types[n]) for n, v in args.items()}
 
