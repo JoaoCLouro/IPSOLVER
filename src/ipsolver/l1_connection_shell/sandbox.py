@@ -178,7 +178,7 @@ def coerce_args(schema: dict[str, Any], args: dict[str, object]) -> dict[str, ob
     call in one round trip.
 
     Args:
-        schema (dict[str, str]): The JSON schema of the function.
+        schema (dict[str, Any]): The JSON schema of the function.
         args (dict[str, object]): A dictionary of arguments to be checked and converted.
 
     Returns:
@@ -212,7 +212,7 @@ def coerce_args(schema: dict[str, Any], args: dict[str, object]) -> dict[str, ob
     if problems:
         raise ToolExecutionError("; ".join(problems))
     # Coerce each argument to the expected type
-    return {n: _coerce(n, v, types[n]) for n, v in args.items()}
+    return convert
 
 
 # ============================

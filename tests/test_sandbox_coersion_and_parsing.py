@@ -2,12 +2,32 @@
 """
 Unit tests for request parsing and argument coercion in the sandbox server.
 
+Tests the following components of the sandbox server:
+
+- `_coerce`:
+    * Converts a single value to a single type, according to the JSON schema.
+    * Raises `ToolExecutionError` if the value cannot be converted to the type.
+    * Returns the correct converted value.
+
+- `_parse`:
+    * Parses a JSON-encoded request body into a function name and arguments.
+    * Raises `ValueError` if the body is not valid JSON or not UTF-8.
+    * Raises `TypeError` if the JSON structure is not a dictionary with a string "name" and an object "arguments".
+    * Returns the name and arguments as a tuple.
+
+- `coerce_args`:
+    * Checks argument names and converts values to the types the schema declares.
+    * Raises `ToolExecutionError` if there are unexpected arguments, missing required arguments, or values that cannot be converted to the expected types.
+    * Checks for unexpected arguments and missing required arguments, and reports all problems in a single error message.
+
+
 The model is a small LLM that often sends "60" for an integer or a JSON string
 for a list, so the accepted/rejected tables below are the contract that keeps
 those calls working without letting real mistakes through.
 """
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -17,6 +37,36 @@ from ipsolver.l2_tools.registry import ToolExecutionError
 
 NAN = float("nan")
 INF = float("inf")
+
+
+def build_schema(
+    name: str, params: dict[str, str], required: list[str] | None = None
+) -> dict[str, Any]:
+    """Builds a tool schema in the shape the sandbox server reads."""
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": f"Fake tool {name}.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    p: {"type": t, "description": ""} for p, t in params.items()
+                },
+                "required": required or [],
+            },
+        },
+    }
+
+
+@pytest.fixture
+def make_schema() -> SchemaFactory:
+    return build_schema
+
+
+# The schema factory is a callable that returns a schema dictionary.
+# It is used in the tests to create schemas for different functions.
+SchemaFactory = Callable[..., dict[str, Any]]
 
 
 def accepted(json_type: str, value: object, expected: object) -> Any:
@@ -138,10 +188,10 @@ def test_coerce_rejects_guesses(json_type: str, value: object):
 
 
 def test_coerce_error_names_the_argument_the_type_and_the_value():
-    with pytest.raises(ToolExecutionError) as excinfo:
+    with pytest.raises(ToolExecutionError) as exception_info:
         sandbox._coerce("timeout", "banana", "integer")
 
-    message = str(excinfo.value)
+    message = str(exception_info.value)
     assert "'timeout'" in message
     assert "integer" in message
     assert "banana" in message
@@ -149,10 +199,10 @@ def test_coerce_error_names_the_argument_the_type_and_the_value():
 
 def test_coerce_error_truncates_long_values():
     # One huge argument must not flood the model's small context window
-    with pytest.raises(ToolExecutionError) as excinfo:
+    with pytest.raises(ToolExecutionError) as exception_info:
         sandbox._coerce("timeout", "x" * 5_000, "integer")
 
-    assert len(str(excinfo.value)) < 200
+    assert len(str(exception_info.value)) < 200
 
 
 @pytest.mark.parametrize("json_type, value, expected", ACCEPTED)
@@ -192,6 +242,164 @@ def test_coerce_turns_a_huge_integer_into_tool_execution_error(json_type: str):
 def test_coerce_turns_deeply_nested_json_text_into_tool_execution_error(json_type: str):
     with pytest.raises(ToolExecutionError):
         sandbox._coerce("arg", "[" * 100_000, json_type)
+
+
+# ===========================
+# Coerce args with schema
+# ===========================
+
+# =========================
+# Coerce args success cases
+# =========================
+
+
+@pytest.fixture
+def shell_schema(make_schema: SchemaFactory) -> dict[str, Any]:
+    """Shaped like run_command: one required string, one optional integer."""
+    return make_schema(
+        "run_command", {"command": "string", "timeout": "integer"}, ["command"]
+    )
+
+
+def test_converts_every_value(shell_schema: dict[str, Any]):
+    result = sandbox.coerce_args(shell_schema, {"command": "ls", "timeout": "60"})
+
+    assert result == {"command": "ls", "timeout": 60}
+    assert type(result["timeout"]) is int
+
+
+def test_optional_arguments_may_be_left_out(shell_schema: dict[str, Any]):
+    # Defaults are applied when the tool runs, not here
+    assert sandbox.coerce_args(shell_schema, {"command": "ls"}) == {"command": "ls"}
+
+
+def test_a_tool_with_only_optional_arguments_accepts_nothing(
+    make_schema: SchemaFactory,
+):
+    schema = make_schema("t", {"a": "integer", "b": "boolean"})
+
+    assert sandbox.coerce_args(schema, {}) == {}
+    assert sandbox.coerce_args(schema, {"b": "true"}) == {"b": True}
+
+
+def test_a_tool_with_no_parameters_accepts_only_an_empty_call(
+    make_schema: SchemaFactory,
+):
+    schema = make_schema("ping", {})
+
+    assert sandbox.coerce_args(schema, {}) == {}
+    with pytest.raises(ToolExecutionError, match="anything"):
+        sandbox.coerce_args(schema, {"anything": 1})
+
+
+def test_extra_fields_in_the_schema_are_ignored(shell_schema: dict[str, Any]):
+    props = shell_schema["function"]["parameters"]["properties"]
+    props["timeout"]["default"] = 60
+    props["timeout"]["description"] = "Seconds to wait."
+
+    assert sandbox.coerce_args(shell_schema, {"command": "ls", "timeout": "5"}) == {
+        "command": "ls",
+        "timeout": 5,
+    }
+
+
+def test_null_for_an_optional_argument_means_not_provided(shell_schema: dict[str, Any]):
+    result = sandbox.coerce_args(shell_schema, {"command": "ls", "timeout": None})
+
+    assert result == {"command": "ls"}  # absent, so the tool's default applies
+
+
+def test_a_schema_without_a_required_key_means_nothing_is_required(
+    shell_schema: dict[str, Any],
+):
+    del shell_schema["function"]["parameters"]["required"]
+
+    assert sandbox.coerce_args(shell_schema, {"command": "ls"}) == {"command": "ls"}
+
+    # ========================
+    # Coerce args purity tests
+    # ========================
+
+
+def test_does_not_mutate_its_input(shell_schema: dict[str, Any]):
+    args: dict[str, object] = {"command": "ls", "timeout": "60"}
+    sandbox.coerce_args(shell_schema, args)
+
+    assert args == {"command": "ls", "timeout": "60"}
+
+
+def test_returns_a_new_dict(shell_schema: dict[str, Any]):
+    args: dict[str, object] = {"command": "ls"}
+
+    assert sandbox.coerce_args(shell_schema, args) is not args
+
+    # =================================
+    # Coerce args error reporting tests
+    # =================================
+
+
+def test_unexpected_names_are_listed_with_the_valid_ones(shell_schema: dict[str, Any]):
+    with pytest.raises(ToolExecutionError) as exception_info:
+        sandbox.coerce_args(shell_schema, {"command": "ls", "zeta": 1, "alpha": 2})
+
+    message = str(exception_info.value)
+    assert "['alpha', 'zeta']" in message  # sorted, so the message is stable
+    assert "['command', 'timeout']" in message  # what the model may use instead
+
+
+def test_names_must_match_exactly(shell_schema: dict[str, Any]):
+    with pytest.raises(ToolExecutionError, match="Command"):
+        sandbox.coerce_args(shell_schema, {"Command": "ls"})
+
+
+def test_missing_required_arguments_are_all_listed_in_schema_order(
+    make_schema: SchemaFactory,
+):
+    schema = make_schema("t", {"b": "string", "a": "string", "c": "string"}, ["b", "a"])
+
+    with pytest.raises(ToolExecutionError) as exception_info:
+        sandbox.coerce_args(schema, {"c": "x"})
+
+    assert "['b', 'a']" in str(exception_info.value)
+
+
+def test_a_wrong_value_names_the_argument(shell_schema: dict[str, Any]):
+    with pytest.raises(ToolExecutionError, match="timeout"):
+        sandbox.coerce_args(shell_schema, {"command": "ls", "timeout": "banana"})
+
+
+def test_a_null_required_argument_is_an_error_naming_it(shell_schema: dict[str, Any]):
+    with pytest.raises(ToolExecutionError, match="command"):
+        sandbox.coerce_args(shell_schema, {"command": None})
+
+
+def test_a_null_for_an_unknown_name_is_still_unexpected(shell_schema: dict[str, Any]):
+    with pytest.raises(ToolExecutionError, match="bogus"):
+        sandbox.coerce_args(shell_schema, {"command": "ls", "bogus": None})
+
+
+def test_every_problem_is_reported_in_one_error(shell_schema: dict[str, Any]):
+    # a typo'd name, a missing required argument and a bad value, all at once
+    with pytest.raises(ToolExecutionError) as exception_info:
+        sandbox.coerce_args(shell_schema, {"bogus": 1, "timeout": "banana"})
+
+    # The valid names are listed in the unexpected-name message, so asserting on
+    # the bare names would pass by accident. Assert on each problem's own phrase.
+    message = str(exception_info.value)
+    assert "unexpected arguments ['bogus']" in message
+    assert "missing required arguments ['command']" in message
+    assert "'timeout' must be integer" in message
+
+
+def test_every_bad_value_is_reported_in_one_error(make_schema: SchemaFactory):
+    schema = make_schema("t", {"a": "integer", "b": "integer"}, ["a", "b"])
+
+    with pytest.raises(ToolExecutionError) as exception_info:
+        sandbox.coerce_args(schema, {"a": "x", "b": "y"})
+
+    message = str(exception_info.value)
+    assert "'a' must be integer" in message
+    assert "'b' must be integer" in message
 
 
 # ============================
