@@ -34,20 +34,36 @@ repos:
         types: [text]
         pass_filenames: true
 
-  - repo: local
+      - id: check-merge-conflict
+        name: Check for merge conflict markers
+        description: Checks for merge conflict markers in files to prevent committing unresolved conflicts.
+        entry: check-merge-conflict
+
+      - id: check-added-large-files
+        args: ['--maxkb=1000']
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.3
     hooks:
-      - id: ruff-linting
+      - id: ruff
         name: Check linting and format
         description: Checks default python ruff linting rules and formats files for consistency
-        entry: ./scripts/ruff.sh
-        language: script
-        types: [file]
-        pass_filenames: true
+        entry: uv run ruff check --fix
 
-      # - id: testing
-      #   name: Test Runner
-      #   description: Runs the test suite to ensure code correctness
-      #   entry: ./scripts/test.sh
-      #   language: script
-      #   types: [file]
-      #   pass_filenames: true
+      - id: ruff-format
+        name: Format code with ruff
+        description: Formats code using ruff to ensure consistent style.
+        entry: uv run ruff format
+
+
+
+  - repo: local
+    hooks:
+      - id: pytest-testmon
+        name: Run pytest with testmon
+        description: Runs pytest with testmon to only run tests affected by code changes.
+        entry: uv run pytest --testmon
+        language: system
+        pass_filenames: false
+        types: [python]
+        stages: [pre-commit]
