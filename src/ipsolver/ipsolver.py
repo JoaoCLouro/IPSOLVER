@@ -2,10 +2,12 @@ import os.path
 import re
 import sys
 from enum import Enum
+from pathlib import Path
 
 from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 from ipsolver.l1_connection_shell import provider
 from ipsolver.l1_connection_shell.provider import Provider, SandBox
+from ipsolver.l1_connection_shell.sandbox import await_connections
 from ipsolver.l2_tools import repl
 from ipsolver.l2_tools.agentloop import AgentLoop
 from ipsolver.l2_tools.implementations import registry
@@ -40,15 +42,33 @@ class RunInfo:
 def main():
     """
     Main function to run the IPSolver application.
-    It parses command line arguments to determine the mode (local or cloud) and the configuration file path.
-    If no configuration path is provided, it defaults to a predefined path. The function then prints a goodbye message.
+    Has the only purpose of calling the service provided in the args.
+    """
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
 
-    Runs the application based on the provided mode and configuration path.
+    if mode == "harness":
+        run_harness(
+            Path(sys.argv[2]) if len(sys.argv) > 2 else Path(DEFAULT_CONFIG_PATH)
+        )
+    elif mode == "sandbox":
+        await_connections()
+    else:
+        sys.exit("usage: ipsolver [harness|sandbox] [path_to_config_file]")
+
+
+def run_harness(settings: Path) -> None:
+    """
+    Main function to run the IPSolver Harness service.
+    Requires a settings file path to be provided as a command line argument.
+
+    Runs the harness service based on the provided settings file.
+    If no settings file path is provided, it defaults to a predefined path and ENV variables.
 
     ENV VARIABLES REQUIRED:
     - OLLAMA_LOCAL_URL: The URL for the local Ollama server.
     - SANDBOX_LOCAL_URL: The URL for the local Sandbox server.
     - MAX_TOKENS: The maximum number of tokens for the agent loop (default is 8192).
+    - MODE: The mode of operation (local or cloud).
 
     """
     run_info = parse_args(sys.argv[1:])

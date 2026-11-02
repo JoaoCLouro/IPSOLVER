@@ -1,7 +1,6 @@
 import enum
 import json
 import os
-import subprocess
 from collections.abc import Callable
 from http import HTTPStatus
 from http import client as HTTPClient
@@ -10,7 +9,7 @@ import httpx
 from attr import dataclass
 from ollama import ChatResponse, Client, ResponseError
 
-from ipsolver.defaults import OLLAMA_LOCAL_URL, ROOT, SANDBOX_LOCAL_URL
+from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 
 """
     A module for managing connections to different types of services.
@@ -270,34 +269,6 @@ class Provider:
         """
 
         if type in LOCAL_ALIASES:
-            # Build and run the Docker container for the local Ollama server if it's not already running
-            if (
-                not dry_run
-                and not subprocess.run(
-                    ["docker", "ps", "-q", "-f", "name=ollama"],
-                    check=True,
-                    capture_output=True,
-                ).stdout
-            ):
-                subprocess.run(
-                    ["docker", "build", "-t", "ollama", ROOT],
-                    check=True,
-                    cwd=ROOT,
-                )
-                subprocess.run(
-                    [
-                        "docker",
-                        "run",
-                        "-d",
-                        "-p",
-                        "7869:7869",
-                        "--name",
-                        "ollama",
-                        "ollama",
-                    ],
-                    check=True,
-                )
-
             self.provider = ProviderType.OLLAMA
             self.model = model
             self._client = Client(host=OLLAMA_LOCAL_URL, timeout=300)
@@ -398,14 +369,6 @@ class Provider:
         assert self._client is not None
         self._client.close()
 
-        # Stops the Docker container if this instance started it
-        subprocess.run(
-            ["docker", "stop", "ollama"],
-            check=False,
-            capture_output=True,
-            timeout=30,
-        )
-
     def __exit__(self, exc_type, exc, tb) -> None:  # type: ignore
         self.destroy()
 
@@ -419,62 +382,15 @@ class SandBox:
         destroy() -> None: Closes the connection and stops the sandbox container if this instance started it.
     """
 
-    def __init__(self, new: bool = False, dry_run: bool = False):
+    def __init__(self):
         # Build and run the Docker container for the sandbox server if it's not already running or if a new instance is requested
-        self._owns_container = False
-
-        if not dry_run and (
-            new
-            or not subprocess.run(
-                ["docker", "ps", "-q", "-f", "name=sandbox"],
-                check=True,
-                capture_output=True,
-            ).stdout
-        ):
-            if new:
-                # Clear any stale container holding the name
-                subprocess.run(
-                    ["docker", "rm", "-f", "sandbox"], check=False, capture_output=True
-                )
-
-            subprocess.run(
-                ["docker", "build", "-t", "sandbox", ROOT], check=True, cwd=ROOT
-            )
-            subprocess.run(
-                [
-                    "docker",
-                    "run",
-                    "-d",
-                    "--rm",
-                    "-p",
-                    "7868:7868",
-                    "--name",
-                    "sandbox",
-                    "sandbox",
-                ],
-                check=True,
-            )
-            self._owns_container = True
-
-        if not dry_run:
-            self._connection = self._establish_sandbox()
+        self._connection = self._establish_sandbox()
 
     def destroy(self) -> None:
         """
         Close the connection, then stop the container if this instance started it.
         """
-        if self._connection:
-            self._connection.close()
-            # If this instance owns the container, stop it
-            if getattr(self, "_owns_container", False):
-                subprocess.run(
-                    ["docker", "stop", "sandbox"],
-                    check=False,
-                    capture_output=True,
-                    timeout=30,
-                )
-                self._owns_container = False
-            self._connection = None
+        self._connection.close()
 
     def query(self, message: Message) -> QueryResult:
         """
@@ -486,7 +402,7 @@ class SandBox:
         Returns:
             QueryResult: The result of the query.
         """
-        if not hasattr(self, "_connection") or self._connection is None:
+        if not hasattr(self, "_connection"):
             return QueryResult(
                 "", HTTPStatus.SERVICE_UNAVAILABLE, "No connection established."
             )
