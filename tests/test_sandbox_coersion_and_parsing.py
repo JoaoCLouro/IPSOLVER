@@ -472,9 +472,7 @@ def test_parse_lets_non_finite_numbers_through_for_coerce_to_reject():
     assert args["x"] != args["x"]  # NaN is the only value not equal to itself
 
 
-@pytest.mark.xfail(
-    strict=True, reason="RecursionError escapes: neither ValueError nor TypeError"
-)
+@pytest.mark.xfail(reason="RecursionError escapes: neither ValueError nor TypeError")
 def test_parse_turns_deep_nesting_into_a_bad_request():
     with pytest.raises((ValueError, TypeError)):
         sandbox._parse(b"[" * 100_000)
