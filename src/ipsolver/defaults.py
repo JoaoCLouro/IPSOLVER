@@ -17,5 +17,6 @@ TYPE_MAP: dict[type, str] = {
 WORKSPACE_PATH = os.getenv("WORKSPACE_PATH", "/workspace")
 
 ROOT = next(
-    p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").exists()
+    (p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").exists()),
+    Path(os.environ.get("IPSOLVER_ROOT", Path.cwd())),
 )

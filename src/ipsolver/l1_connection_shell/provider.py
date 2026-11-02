@@ -2,11 +2,11 @@ import enum
 import json
 import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
 
 import httpx
-from attr import dataclass
 from ollama import ChatResponse, Client, ResponseError
 
 from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL

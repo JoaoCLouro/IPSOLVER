@@ -29,7 +29,7 @@ def await_connections():
     # Make sure this method runs on the container's main thread, as signal handling is only allowed in the main thread.
     port = SANDBOX_PORT
 
-    server = ThreadingHTTPServer(("0.0.0.0", int(port)), _Handler)
+    server = ThreadingHTTPServer(("0.0.0.0", int(port)), _Handler)  # type: ignore
 
     def shutdown_handler(_signum: int, _frame: FrameType | None) -> None:
         threading.Thread(target=server.shutdown).start()
@@ -225,9 +225,16 @@ class _Handler(BaseHTTPRequestHandler):
     A simple HTTP request handler that processes POST requests to execute registered actions.
     """
 
-    def __init__(self, tools: ToolRegistry, *args: Any, **kwargs: Any) -> None:
-        self.tools = tools
-        super().__init__(*args, **kwargs)
+    def __init__(
+        self,
+        request: Any,
+        client_address: Any,
+        server: ThreadingHTTPServer,
+        tools: ToolRegistry | None = None,
+    ) -> None:
+        self.tools = tools if tools is not None else ToolRegistry()
+        # Pass all three positional arguments to the parent constructor
+        super().__init__(request, client_address, server)
 
     def _reply(self, code: int, message: str) -> None:
         """

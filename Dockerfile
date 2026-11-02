@@ -29,7 +29,7 @@ USER harness
 WORKDIR /data
 ENTRYPOINT ["/opt/venv/bin/ipsolver"]
 # Might need to be changed later
-CMD ["harness", "${CONFIG_FILE}"]
+CMD ["harness", "/app/config.toml"]
 
 
 FROM base AS sandbox
