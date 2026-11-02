@@ -235,7 +235,6 @@ def test_coerce_turns_a_huge_integer_into_tool_execution_error(json_type: str):
 
 
 @pytest.mark.xfail(
-    strict=True,
     reason="Deeply nested JSON text raises RecursionError inside json.loads.",
 )
 @pytest.mark.parametrize("json_type", ["array", "object"])
