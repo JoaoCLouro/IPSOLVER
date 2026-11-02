@@ -55,9 +55,7 @@ services:
     stdin_open: true
     tty: true
     environment:
-      - OLLAMA_BASE_URL=http://ollama:11434
-      - SANDBOX_URL=http://sandbox:8080
-      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3:4b}
+      - IPSOLVER_CONFIG=/app/config.toml
     depends_on:
       ollama:
         condition: service_healthy
@@ -71,6 +69,8 @@ services:
       - exec
     volumes:
       - harness-data:/data
+      # Mounts the default config file to the container as read-only
+      - ./config/default.toml:/app/config.toml:ro
     read_only: true
     # Tmp folder
     tmpfs:
