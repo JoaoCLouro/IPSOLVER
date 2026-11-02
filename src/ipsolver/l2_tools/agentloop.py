@@ -42,16 +42,15 @@ class AgentLoop:
         """
         messages = history if history else []
         messages.append(Message(role=MessageRole.USER, content=user_input))
+        schemas = self.registry.get_schemas()
 
         for _ in range(self.max_iterations):
             try:
-                response = self.client.query(
-                    messages, self.registry.get_schemas()
-                ).unwrap_or_else(
+                response = self.client.query(messages, schemas).unwrap_or_else(
                     # Retry query once if the first attempt fails
                     lambda _: self.client.query(
                         messages,
-                        self.registry.get_schemas(),
+                        schemas,
                     ).unwrap_or_else(
                         # If the second attempt also fails, return an error message
                         lambda _: Message(
@@ -67,8 +66,41 @@ class AgentLoop:
                     content=f"Error occurred while querying the client: {e}",
                 )
             messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
+            # Process the response and determine if a tool needs to be invoked
 
-            self.sandbox.query()
+            if response.tool_calls:
+                for tool_call in response.tool_calls:
+                    tool = self.registry.get(tool_call.name)
+                    if tool:
+                        tool_req = Message(
+                            role=MessageRole.HARNESS,
+                            tool_name=tool_call.name,
+                            content=str(tool_call.arguments),
+                        )
+                        # Execute the tool in the sandbox and get the result
+                        result = self.sandbox.query(tool_req).unwrap_or_else(
+                            lambda _, name=tool_call.name: Message(
+                                role=MessageRole.SYSTEM,
+                                content=f"Error: Unable to execute tool '{name}' in the sandbox.",
+                            )
+                        )
+                        # Append the result of the tool execution to the messages
+                        messages.append(
+                            Message(
+                                role=MessageRole.HARNESS,
+                                content=result.content,
+                                tool_calls=(tool_call,),
+                            )
+                        )
+
+                    else:
+                        messages.append(
+                            Message(
+                                role=MessageRole.SYSTEM,
+                                content=f"Error: Tool '{tool_call.name}' not found in the registry.",
+                            )
+                        )
+
             # Return the final response after processing
         return (
             messages[-1]

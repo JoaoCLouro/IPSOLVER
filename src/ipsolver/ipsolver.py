@@ -5,7 +5,7 @@ from enum import Enum
 
 from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 from ipsolver.l1_connection_shell import provider
-from ipsolver.l1_connection_shell.provider import Provider
+from ipsolver.l1_connection_shell.provider import Provider, SandBox
 from ipsolver.l2_tools import repl
 from ipsolver.l2_tools.agentloop import AgentLoop
 from ipsolver.l2_tools.implementations import registry
@@ -66,6 +66,7 @@ def main():
 
     agentloop = AgentLoop(
         client=Provider(str(run_info.mode)),
+        sandbox=SandBox(),
         registry=registry,
         max_tokens=int(os.getenv("MAX_TOKENS", str(8192))) or 8192,
     )
