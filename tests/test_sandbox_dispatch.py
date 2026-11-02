@@ -4,9 +4,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ipsolver.l1_connection_shell.sandbox import (  # type: ignore  # type: ignore
+from ipsolver.l1_connection_shell.sandbox import (
     MAX_BODY,
-    _Handler,
+    _Handler,  # type: ignore
     await_connections,
     dispatch,
 )

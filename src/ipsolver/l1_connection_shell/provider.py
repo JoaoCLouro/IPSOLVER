@@ -364,6 +364,12 @@ class Provider:
                 "Ollama timed out.",
                 MessageRole.SYSTEM,
             )
+
+        except httpx.TransportError as e:
+            return QueryResult(
+                "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
+            )
+
         except ConnectionError as e:
             return QueryResult(
                 "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
