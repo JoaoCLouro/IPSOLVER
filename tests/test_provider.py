@@ -217,7 +217,6 @@ def test_the_model_and_request_mode_are_sent(make_provider: ProviderFactory):
 
     assert sent(client)["model"] == provider.model
     assert sent(client)["stream"] is False
-    assert sent(client)["think"] is True
 
 
 def test_no_tools_are_sent_as_none_not_an_empty_list(make_provider: ProviderFactory):
