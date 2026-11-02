@@ -1,8 +1,9 @@
 import os
 from pathlib import Path
 
-OLLAMA_LOCAL_URL = os.getenv("OLLAMA_LOCAL_URL", "http://localhost:11434")
+OLLAMA_LOCAL_URL = os.getenv("OLLAMA_LOCAL_URL", "http://ollama:11434")
 SANDBOX_LOCAL_URL = os.getenv("SANDBOX_LOCAL_URL", "http://localhost:8080")
+OLLAMA_MODEL = "qwen2.5:3b"
 
 # mapping of python types to JSON schema types
 TYPE_MAP: dict[type, str] = {

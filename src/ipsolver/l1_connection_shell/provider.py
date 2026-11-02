@@ -271,7 +271,10 @@ class Provider:
         if type in LOCAL_ALIASES:
             self.provider = ProviderType.OLLAMA
             self.model = model
-            self._client = Client(host=OLLAMA_LOCAL_URL, timeout=300)
+            self._client = Client(
+                host=OLLAMA_LOCAL_URL,
+                timeout=httpx.Timeout(300.0, connect=60.0, read=300.0, write=60.0),
+            )
 
         else:
             self.provider = ProviderType.OPENROUTER
@@ -318,10 +321,10 @@ class Provider:
                 model=self.model,
                 messages=wire_messages,
                 tools=tool_schemas or None,
-                think=True,
                 stream=False,
             )
         except ResponseError as e:
+            print(f"\n[DEBUG] Ollama 500 Error: {e.error}\n")
             status = (
                 e.status_code
                 if e.status_code > 0

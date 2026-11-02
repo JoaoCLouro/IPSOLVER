@@ -18,7 +18,7 @@ class AgentLoop:
         client: Provider,
         sandbox: SandBox,
         registry: ToolRegistry,
-        default_prompt: str = "You are a helpful assistant. Use tools when they help answer the question.",
+        default_prompt: str = "You are a helpful assistant. Use tools when they help answer the question. After evaluating tools and closing your </think> tag, you MUST always output a final conversational response to the user. Respond in a human and clear manner. If you are unsure about the answer, you should say 'I don't know'.",
         max_iterations: int = 5,
         max_tokens: int = 8192,
     ):
@@ -100,6 +100,8 @@ class AgentLoop:
                                 content=f"Error: Tool '{tool_call.name}' not found in the registry.",
                             )
                         )
+            else:
+                break  # No tool calls, exit the loop
 
             # Return the final response after processing
         return (

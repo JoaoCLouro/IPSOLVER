@@ -33,9 +33,19 @@ def run_repl(agent_loop: AgentLoop):
             response: Message = agent_loop.run(line, history)
 
             role: MessageRole = response.role
-            for chunk in str(response):
-                print(chunk, end="", flush=True)
-            print()  # Print a newline after the response
+
+            if response.content:
+                for chunk in response.content:
+                    print(chunk, end="", flush=True)
+                print()  # Print a newline after the response
+
+            elif getattr(response, "tool_calls", None):
+                print(f"\n[ACTION] Model executed tools: {response.tool_calls}")
+
+            else:
+                print(
+                    "\n[WARNING] Model returned completely empty content and no tool calls."
+                )
 
         except QueryError as e:
             print(f"Query error: {e}")
