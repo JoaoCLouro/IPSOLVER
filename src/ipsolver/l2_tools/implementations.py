@@ -97,5 +97,4 @@ def run_command(
         os.killpg(proc.pid, signal.SIGKILL)
         proc.communicate()
         raise TimeoutError(f"Command '{command}' timed out after {timeout} seconds.")
-
     return f"Exit Code: {proc.returncode}\nOutput:\n{output}"
