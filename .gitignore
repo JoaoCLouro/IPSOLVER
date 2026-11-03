@@ -5,6 +5,17 @@ target/
 !**/src/test/**/target/
 .kotlin
 
+# Testmon state database
+.testmondata
+
+# Pytest cache & coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# uv virtual environment
+.venv/
+
 .idea/
 .ruff_cache/
 .pytest_cache

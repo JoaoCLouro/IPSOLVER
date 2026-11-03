@@ -1,14 +1,20 @@
 import os.path
-import re
 import sys
+import tomllib
 from enum import Enum
+from pathlib import Path
 
+from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 from ipsolver.l1_connection_shell import provider
-from ipsolver.l1_connection_shell.provider import Provider
+from ipsolver.l1_connection_shell.provider import Provider, SandBox
+from ipsolver.l1_connection_shell.sandbox import await_connections
 from ipsolver.l2_tools import repl
+from ipsolver.l2_tools.agentloop import AgentLoop
+from ipsolver.l2_tools.implementations import registry
 
 LOCAL_ALIASES = provider.LOCAL_ALIASES
 CLOUD_ALIASES: set[str] = getattr(provider, "CLOUD_ALIASES", {"cloud"})
+
 
 DEFAULT_CONFIG_PATH = "config"  # Temporary default config path, can be changed later
 
@@ -21,104 +27,90 @@ class Mode(Enum):
     CLOUD = "cloud"
 
 
-class RunInfo:
-    def __init__(self, mode: Mode, config_path: str):
-        self.mode = mode
-        self.config_path = config_path
-
-    def path_exists(self) -> bool:
-        return self.config_path != ""
-
-    def __str__(self):
-        return str(self.mode)
-
-
 def main():
     """
     Main function to run the IPSolver application.
-    It parses command line arguments to determine the mode (local or cloud) and the configuration file path.
-    If no configuration path is provided, it defaults to a predefined path. The function then prints a goodbye message.
-
-    Runs the application based on the provided mode and configuration path.
+    Has the only purpose of calling the service provided in the args.
     """
-    run_info = parse_args(sys.argv[1:])
-    if not run_info.path_exists():
-        print("No config path provided. Defaulting to {}.")
-        run_info.config_path = DEFAULT_CONFIG_PATH
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
 
-    if not os.path.exists(run_info.config_path):
-        print(
-            f"Config file not found at {run_info.config_path}. Defaulting to {DEFAULT_CONFIG_PATH}."
+    if mode == "harness":
+        run_harness(
+            Path(sys.argv[2]) if len(sys.argv) > 2 else Path(DEFAULT_CONFIG_PATH)
         )
-        run_info.config_path = DEFAULT_CONFIG_PATH
-
-    read_config(run_info.config_path)
-
-    provider = Provider(str(run_info.mode))
-    repl.run_repl(provider)
+    elif mode == "sandbox":
+        await_connections()
+    else:
+        sys.exit("usage: ipsolver [harness|sandbox] [path_to_config_file]")
 
 
-def parse_args(args: list[str]) -> RunInfo:
+def run_harness(settings: Path) -> None:
     """
-    Parse command line arguments to determine the mode (local or cloud) and the configuration file path.
+    Main function to run the IPSolver Harness service.
+    Requires a settings file path to be provided as a command line argument.
+
+    Runs the harness service based on the provided settings file.
+    If no settings file path is provided, it defaults to a predefined path and ENV variables.
+
+    ENV VARIABLES REQUIRED:
+    - OLLAMA_LOCAL_URL: The URL for the local Ollama server.
+    - SANDBOX_LOCAL_URL: The URL for the local Sandbox server.
+    - MAX_TOKENS: The maximum number of tokens for the agent loop (default is 8192).
+    - MODE: The mode of operation (local or cloud).
+
+    """
+
+    if not settings.exists():
+        print(
+            f"Config file not found at {settings}. Defaulting to {DEFAULT_CONFIG_PATH}."
+        )
+        settings = Path(DEFAULT_CONFIG_PATH)
+
+    load_envvars(settings)
+
+    agentloop = AgentLoop(
+        client=Provider(
+            os.getenv("MODE", "local"), model=os.getenv("OLLAMA_MODEL", "qwen3:4b")
+        ),
+        sandbox=SandBox(),
+        registry=registry,
+        max_tokens=int(os.getenv("MAX_TOKENS", str(8192))) or 8192,
+    )
+    repl.run_repl(agentloop)
+
+
+def load_envvars(path: Path) -> None:
+    """
+    Load environment variables from the provided configuration file.
+    Path given is already checked to exist before calling this function.
 
     Arguments:
-        args -- List of command line arguments (excluding the script name)
+        path (Path): The path to the configuration file.
 
     Returns:
-        RunInfo -- An object containing the mode and configuration file path
+        None
     """
-    if len(args) < 1:
-        print(
-            "Usage: python ipsolver.py <local|cloud [path_to_config_file] > [options]"
-        )
-        sys.exit(1)
+    with open(path, "rb") as f:
+        config_data = tomllib.load(f)
 
-    mode = Mode.LOCAL  # default mode
-    if args[0] in CLOUD_ALIASES:
-        mode = Mode.LOCAL if args[0] in LOCAL_ALIASES else Mode.CLOUD
+    mode_str = config_data.get("mode", "local").lower()
+    if mode_str not in [Mode.LOCAL.value, Mode.CLOUD.value]:
+        mode_str = "local"  # Default to local if invalid mode is provided
+    ollama_url = config_data.get("ollama_url", OLLAMA_LOCAL_URL)
+    if ollama_url == "":
+        ollama_url = OLLAMA_LOCAL_URL
+    sandbox_url = config_data.get("sandbox_url", SANDBOX_LOCAL_URL)
+    if sandbox_url == "":
+        sandbox_url = SANDBOX_LOCAL_URL
+    max_tokens = config_data.get("max_tokens", 8192)
 
-    config_path = args[1] if len(args) > 1 else ""
-    return RunInfo(mode, config_path)
-
-
-def read_config(config_path: str):
-    """
-    Read the configuration file and write its contents to the .env file.
-
-    Arguments:
-        config_path -- The path to the configuration file
-    """
-
-    with open(config_path, "r") as f:
-        config_data = f.read()
-
-    with open(ENV_PATH, "w") as f:
-        for line in config_data.splitlines():
-            # Process each line of the configuration file as needed
-            line = line.strip().split("#")[0]
-            if line and validate_line(line):  # Only write non-empty lines
-                key, value = line.split("=")
-                key = key.capitalize()
-                os.environ[key] = value  # Set the environment variable
-                f.write(f"{key}={value}\n")  # Write the processed line back to the file
-
-    # Process the configuration data as needed
-    print("Configuration loaded successfully.")
-
-
-def validate_line(line: str) -> bool:
-    """
-    Validate a line from the configuration file.
-
-    Arguments:
-        line -- A line from the configuration file
-
-    Returns:
-        bool -- True if the line is valid, False otherwise
-    """
-
-    return bool(re.match(r"^[A-Za-z0-9_]+=[A-Za-z0-9_]+$", line))
+    os.environ["MODE"] = mode_str
+    os.environ["OLLAMA_LOCAL_URL"] = ollama_url
+    os.environ["SANDBOX_LOCAL_URL"] = sandbox_url
+    os.environ["MAX_TOKENS"] = str(max_tokens)
+    os.environ["OLLAMA_MODEL"] = config_data.get(
+        "model", "qwen3:4b"
+    ) or config_data.get("ollama_model", "qwen3:4b")  # Default model if not specified
 
 
 if __name__ == "__main__":

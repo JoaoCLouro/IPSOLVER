@@ -1,10 +1,15 @@
 import enum
-import subprocess
+import json
+import os
 from collections.abc import Callable
+from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
-from pathlib import Path
-from typing import Any
+
+import httpx
+from ollama import ChatResponse, Client, ResponseError
+
+from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 
 """
     A module for managing connections to different types of services.
@@ -13,18 +18,14 @@ from typing import Any
     The module includes error handling and result unwrapping for query responses.
 """
 
-ROOT = next(
-    p for p in Path(__file__).resolve().parents if (p / "pyproject.toml").exists()
-)
 
 LOCAL_ALIASES = ["ollama_local", "local"]
 CLOUD_ALIASES = ["ollama_cloud", "cloud"]
 
 
-class ConnectionType(enum.Enum):
-    LLM = "LLM"
-    SANDBOX = "SANDBOX"
-    ERROR = "ERROR"
+class ProviderType(enum.Enum):
+    OLLAMA = "OLLAMA"
+    OPENROUTER = "OPENROUTER"
 
 
 class MessageRole(enum.Enum):
@@ -34,6 +35,29 @@ class MessageRole(enum.Enum):
     USER = "user"
 
 
+# Role setters for ollama messages
+WIRE_ROLE: dict[MessageRole, str] = {
+    MessageRole.HARNESS: "assistant",
+    MessageRole.SANDBOX: "tool",
+    MessageRole.SYSTEM: "system",
+    MessageRole.USER: "user",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    """
+    A class representing a tool call in the query.
+
+    Attributes:
+        name (str): The name of the tool.
+        arguments (dict[str, object]): The arguments for the tool call.
+    """
+
+    name: str
+    arguments: dict[str, object]
+
+
 class Message:
     """
     A class representing a message to be sent in a query.
@@ -41,11 +65,66 @@ class Message:
     Attributes:
         content (str): The content of the message.
         role (MessageRole): The role of the message sender.
+        tool_calls (tuple[ToolCall, ...]): A tuple of tool calls associated with the message.
+        tool_name (str | None): The name of the tool associated with the message, if any.
+
+
+    Message Structure:
+        Harness -> OLLAMA:
+            {
+                "role": "assistant",
+                "content": request/prompt text,
+                "tool_calls": [ # optional, only present if the model requests a tool call
+                    {
+                        "function": {
+                            "name": "tool_name",
+                            "arguments": {"arg1": "value1", "arg2": "value2"}
+                        }
+                    }
+                ]
+            }
+        OLLAMA -> Harness:
+            {
+                "role": "assistant",
+                "content": response text,
+                "tool_calls": [ # empty if no tool calls were requested
+                    {
+                        "function": {
+                            "name": "tool_name",
+                            "arguments": {"arg1": "value1", "arg2": "value2"}
+                        }
+                    }
+                ]
+            }
+        Harness -> SANDBOX:
+            {
+                "name": "tool_name",
+                "arguments": "Tool arguments",
+            }
+
+        SANDBOX -> Harness:
+            {
+                "role": "tool",
+                "content": "Tool execution result",
+                "tool_name": "tool_name"
+            }
     """
 
-    def __init__(self, role: MessageRole, content: str):
+    def __init__(
+        self,
+        role: MessageRole,
+        content: str,
+        tool_calls: tuple[ToolCall, ...] = (),
+        tool_name: str | None = None,
+    ):
         self.role: MessageRole = role
         self.content: str = content
+        self.tool_calls: tuple[ToolCall, ...] = (
+            tool_calls  # on the model's tool requests
+        )
+        self.tool_name: str | None = (
+            tool_name  # on SANDBOX messages carrying a tool result
+        )
 
     def __str__(self):
         return self.content
@@ -92,17 +171,18 @@ class QueryResult:
 
     Attributes:
         result (str): The result of the query.
-        error (QueryError): The error that occurred during the query, if any.
+        error (int): The error that occurred during the query
+        reason (str): The reason for the error, if any.
         role (MessageRole): The role of the message sender.
+        tool_calls (tuple[ToolCall, ...]): A tuple of tool calls associated with the message.
+        thinking (str | None): The thinking process of the message, if any.
+        prompt_tokens (int): The number of tokens in the prompt.
+        completion_tokens (int): The number of tokens in the completion.
+        finish_reason (str): The reason for finishing the query.
 
     API:
-        unwrap() -> Message | QueryError: Unwraps the QueryResult, returning the result if no error occurred, or raising the error if it did.
-        or_else(fn: Callable[[QueryError], QueryResult]) -> QueryResult: Returns the current QueryResult if no error occurred, or applies a function to the error and returns the result.
-        is_ok() -> bool: Checks if the query result is OK (i.e., no error occurred).
-        is_error() -> bool: Checks if the query result contains an error.
-        map(func: Callable[[Any], Any]) -> QueryResult: Applies a function to the result of the query if no error occurred.
-        map_err(func: Callable[[QueryError], QueryError]) -> QueryResult: Applies a function to the error of the query if an error occurred.
-        inspect_err(fn: Callable[[QueryError], Any]) -> Any: Applies a function to the error for inspection purposes.
+        - unwrap_or_else(fn: Callable[[QueryError], Message]) -> Message: Unwraps the result or applies a function to the error.
+        - map_err(func: Callable[[QueryError], QueryError]) -> QueryResult: Applies a function to the error and returns a new QueryResult.
     """
 
     def __init__(
@@ -111,70 +191,34 @@ class QueryResult:
         error: int,
         reason: str,
         role: MessageRole = MessageRole.SYSTEM,
+        tool_calls: tuple[ToolCall, ...] = (),
+        thinking: str | None = None,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        finish_reason: str = "",
     ):
         self.err = QueryError(error, reason) if error != HTTPStatus.OK.value else None
-        self.result = Message(role, result) if self.err is None else None
+        self.result = (
+            Message(role, result, tool_calls=tool_calls) if self.err is None else None
+        )
+        self.thinking = thinking
+        self.prompt_tokens = prompt_tokens
+        self.completion_tokens = completion_tokens
+        self.finish_reason = finish_reason
 
-    def unwrap(self) -> Message:
+    def unwrap_or_else(self, fn: Callable[[QueryError], Message]) -> Message:
         """
-        Unwraps the QueryResult, returning the result if no error occurred, or raising the error if it did.
+        Unwraps the QueryResult, returning the result if no error occurred, or applies a function to the error and returns the result.
 
-        Raises
-            QueryError: If an error occurred during the query.
-
+        Args:
+            fn (callable): A function that takes a QueryError and returns a Message.
         Returns:
-            Message | QueryError: The result of the query if no error occurred.
+            Message: The result of the query if no error occurred, or the result of applying the function to the error.
         """
         if self.err is not None:
-            raise self.err
+            return fn(self.err)
         assert self.result is not None
         return self.result
-
-    def or_else(self, fn: Callable[[QueryError], QueryResult]) -> QueryResult:
-        """
-        Returns the current QueryResult if no error occurred, or applies a function to the error and returns the result.
-
-        Args:
-            fn (callable): A function that takes a QueryError and returns a QueryResult.
-
-        Returns:
-            QueryResult: The current QueryResult if no error occurred, or the result of applying the function to the error.
-        """
-        if self.err is None:
-            return self
-        return fn(self.err)
-
-    def is_ok(self) -> bool:
-        """
-        Checks if the query result is OK (i.e., no error occurred).
-
-        Returns:
-            bool: True if the query was successful, False otherwise.
-        """
-        return self.err is None
-
-    def is_error(self) -> bool:
-        """
-        Checks if the query result contains an error.
-
-        Returns:
-            bool: True if an error occurred during the query, False otherwise.
-        """
-        return self.err is not None
-
-    def map(self, func: Callable[[Any], Any]) -> QueryResult:
-        """
-        Applies a function to the result of the query if no error occurred.
-
-        Args:
-            func (callable): A function to apply to the result.
-
-        Returns:
-            QueryResult: A new QueryResult with the function applied to the result, or the original error.
-        """
-        if self.err is not None:
-            return self
-        return QueryResult(func(self.result), HTTPStatus.OK.value, "")
 
     def map_err(self, func: Callable[[QueryError], QueryError]) -> QueryResult:
         """
@@ -189,22 +233,8 @@ class QueryResult:
         if self.err is None:
             return self
         new_error = func(self.err)
-
+        assert new_error is not None
         return QueryResult("", new_error.error_code, new_error.reason)
-
-    def inspect_err(self, fn: Callable[[QueryError], Any]) -> Any:
-        """
-        Applies a function to the error for inspection purposes.
-
-        Args:
-            fn (callable): A function to apply to the error.
-
-        Returns:
-            Any: The result of applying the function to the error, or `None` if no error occurred.
-        """
-        if self.err is not None:
-            return fn(self.err)
-        return None
 
 
 class Provider:
@@ -212,118 +242,215 @@ class Provider:
     A class to manage connections to different types of services (local or cloud) and send queries.
 
     Attributes:
-        type (ConnectionType): The type of connection (LLM, SANDBOX, or ERROR).
+        provider (ProviderType): Type of provider in use (OLLAMA, OPENROUTER).
+        model (str): The model to use for the connection.
+        _client (Client): The client used to communicate with the LLM.
 
     API:
         query(url: str, message: Message) -> QueryResult: Sends a query to the service and returns the result.
         destroy() -> None: Closes the connection and cleans up resources.
     """
 
-    def __init__(self, type: str, dry_run: bool = False):
+    def __init__(
+        self,
+        type: str,
+        provider: ProviderType = ProviderType.OLLAMA,
+        model: str = os.getenv("OLLAMA_MODEL", "qwen3:4b"),
+        dry_run: bool = False,
+    ):
         """
         Initializes the Provider with the specified connection type.
 
         Args:
             type (str): The type of connection to establish.
+            provider (ProviderType): Type of provider in use (OLLAMA, OPENROUTER).
+            model (str): The model to use for the connection.
             dry_run (bool): If True, does not establish a connection (used for testing).
         """
+
         if type in LOCAL_ALIASES:
-            # Build and run the Docker container for the local Ollama server if it's not already running
-            if (
-                not dry_run
-                and not subprocess.run(
-                    ["docker", "ps", "-q", "-f", "name=ollama"],
-                    check=True,
-                    capture_output=True,
-                ).stdout
-            ):
-                subprocess.run(
-                    ["docker", "build", "-t", "ollama", ROOT],
-                    check=True,
-                    cwd=ROOT,
-                )
-                subprocess.run(
-                    [
-                        "docker",
-                        "run",
-                        "-d",
-                        "-p",
-                        "7869:7869",
-                        "--name",
-                        "ollama",
-                        "ollama",
-                    ],
-                    check=True,
-                )
+            self.provider = ProviderType.OLLAMA
+            self.model = model
+            self._client = Client(
+                host=OLLAMA_LOCAL_URL,
+                timeout=httpx.Timeout(300.0, connect=60.0, read=300.0, write=60.0),
+            )
 
-            self._connection = self._establish_ollama()
-            self.type = ConnectionType.LLM
-        # Handle cloud connection later
         else:
-            self._connection = None
-            self.type = ConnectionType.ERROR
+            self.provider = ProviderType.OPENROUTER
+            self.model = model
+            self._client = None
 
-    def query(self, url: str, message: Message) -> QueryResult:
+    def query(
+        self, messages: list[Message], tool_schemas: list[dict[str, object]]
+    ) -> QueryResult:
         """
         Sends a query to the LLM provider.
 
         Args:
-            url (str): The URL to send the query to.
-            message (Message): The message to send.
+            messages (list[Message]): The messages to send.
+            tool_schemas (list[dict]): The schemas of the tools available.
 
         Returns:
             QueryResult: The result of the query.
         """
-        if self._connection is None:
+
+        if self._client is None:
             return QueryResult(
-                "", HTTPStatus.SERVICE_UNAVAILABLE, "No connection established."
+                "", HTTPStatus.SERVICE_UNAVAILABLE, "No client established."
             )
 
-        if self.type == ConnectionType.LLM:
-            return self._send_request(self._connection, url, message.content)
-        # Handle cloud connection
+        wire_messages: list[dict[str, object]] = []
+        for msg in messages:
+            wire: dict[str, object] = {
+                "role": WIRE_ROLE[msg.role],
+                "content": msg.content,
+            }
+            if msg.tool_calls:
+                wire["tool_calls"] = [
+                    {"function": {"name": c.name, "arguments": c.arguments}}
+                    for c in msg.tool_calls
+                ]
+            if msg.tool_name:
+                wire["tool_name"] = msg.tool_name
+            wire_messages.append(wire)
 
-        else:
-            return QueryResult(
-                "", HTTPStatus.SERVICE_UNAVAILABLE, "No connection established."
+        # Use the Ollama client to send the message
+        try:
+            chat_response: ChatResponse = self._client.chat(  # type: ignore
+                model=self.model,
+                messages=wire_messages,
+                tools=tool_schemas or None,
+                stream=False,
             )
+        except ResponseError as e:
+            print(f"\n[DEBUG] Ollama 500 Error: {e.error}\n")
+            status = (
+                e.status_code
+                if e.status_code > 0
+                else HTTPStatus.INTERNAL_SERVER_ERROR.value
+            )
+            return QueryResult("", status, e.error, MessageRole.SYSTEM)
+        except httpx.TimeoutException:
+            return QueryResult(
+                "",
+                HTTPStatus.GATEWAY_TIMEOUT.value,
+                "Ollama timed out.",
+                MessageRole.SYSTEM,
+            )
+
+        except httpx.TransportError as e:
+            return QueryResult(
+                "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
+            )
+
+        except ConnectionError as e:
+            return QueryResult(
+                "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
+            )
+
+        reply = chat_response.message
+        return QueryResult(
+            reply.content or "",
+            HTTPStatus.OK.value,
+            "",
+            MessageRole.HARNESS,
+            tool_calls=tuple(
+                ToolCall(c.function.name, dict(c.function.arguments))
+                for c in (reply.tool_calls or ())
+            ),
+            thinking=reply.thinking,
+            prompt_tokens=chat_response.prompt_eval_count or 0,
+            completion_tokens=chat_response.eval_count or 0,
+            finish_reason=chat_response.done_reason or "unknown",
+        )
 
     def destroy(self) -> None:
         """
         Close the connection. Safe to call more than once.
         """
-        connection = getattr(self, "_connection", None)
-        if connection is not None:
-            connection.close()
-
-            # Stops the Docker container if this instance started it
-            subprocess.run(
-                ["docker", "stop", "ollama"],
-                check=False,
-                capture_output=True,
-                timeout=30,
-            )
-            self._connection = None
-
-    def __enter__(self):
-        return self
+        assert self._client is not None
+        self._client.close()
 
     def __exit__(self, exc_type, exc, tb) -> None:  # type: ignore
         self.destroy()
 
+
+class SandBox:
+    """
+    A class to manage connections to a sandbox environment and send queries.
+
+    API:
+        query(url: str, message: Message) -> QueryResult: Sends a query to the sandbox server and returns the result.
+        destroy() -> None: Closes the connection and stops the sandbox container if this instance started it.
+    """
+
+    def __init__(self):
+        # Build and run the Docker container for the sandbox server if it's not already running or if a new instance is requested
+        self._connection = self._establish_sandbox()
+
+    def destroy(self) -> None:
+        """
+        Close the connection, then stop the container if this instance started it.
+        """
+        self._connection.close()
+
+    def query(self, message: Message) -> QueryResult:
+        """
+        Sends a query to the sandbox server.
+
+        Args:
+            message (Message): The message to send.
+
+        Returns:
+            QueryResult: The result of the query.
+        """
+        if not hasattr(self, "_connection"):
+            return QueryResult(
+                "", HTTPStatus.SERVICE_UNAVAILABLE, "No connection established."
+            )
+
+        # Prepare the request payload
+        # The payload has the expected fields of the sandbox server:
+        # name and arguments for the tool call, along with all tools available in the sandbox.
+        # The sandbox server will execute the tool call and return the result.
+        payload: dict[str, object] = {
+            "name": message.tool_name,
+            "arguments": message.content,
+        }
+
+        # Send the request to the sandbox server
+        try:
+            self._connection.request(
+                "POST",
+                "/execute",
+                body=json.dumps(payload),
+                headers={"Content-Type": "application/json"},
+            )
+            response = self._connection.getresponse()
+            response_data = json.loads(response.read())
+            return QueryResult(
+                response_data.get("result", ""),
+                response.status,
+                response_data.get("reason", ""),
+                MessageRole.HARNESS,
+                tool_calls=tuple(
+                    ToolCall(c["function"]["name"], c["function"]["arguments"])
+                    for c in response_data.get("tool_calls", [])
+                ),
+                thinking=response_data.get("thinking"),
+                prompt_tokens=response_data.get("prompt_tokens", 0),
+                completion_tokens=response_data.get("completion_tokens", 0),
+                finish_reason=response_data.get("finish_reason", ""),
+            )
+        except HTTPClient.HTTPException as e:
+            return QueryResult(
+                "", HTTPStatus.INTERNAL_SERVER_ERROR, str(e), MessageRole.SYSTEM
+            )
+
     # ==========================
     # Static Helper functions
     # ==========================
-
-    @staticmethod
-    def _establish_ollama() -> HTTPClient.HTTPConnection:
-        """
-        Establishes a connection to the Ollama server running on localhost at port 7869.
-        Returns:
-            HTTPClient.HTTPConnection: An HTTP connection object to the Ollama server.
-        """
-        h = HTTPClient.HTTPConnection("localhost", 7869)
-        return h
 
     @staticmethod
     def _establish_sandbox() -> HTTPClient.HTTPConnection:
@@ -333,122 +460,7 @@ class Provider:
         Returns:
             HTTPClient.HTTPConnection: An HTTP connection object to the sandbox server.
         """
-        h = HTTPClient.HTTPConnection("localhost", 7868)
+
+        host, port = SANDBOX_LOCAL_URL.replace("http://", "", 1).split(":", 1)
+        h = HTTPClient.HTTPConnection(host, int(port))
         return h
-
-    @staticmethod
-    def _send_request(
-        connection: HTTPClient.HTTPConnection, url: str, request: str
-    ) -> QueryResult:
-        """
-        Sends a POST request to the specified URL using the provided HTTP connection and request body.
-
-        Args:
-            connection (HTTPClient.HTTPConnection): Connection object to send the request through.
-            url (str): The URL to send the request to.
-            request (str): The request body.
-
-        Returns:
-            QueryResult: A QueryResult object containing the response content, HTTP status, and reason phrase.
-        """
-        connection.request("POST", url, body=request)
-        response = connection.getresponse()
-
-        match connection:
-            case HTTPClient.HTTPConnection(
-                host="localhost", port=MessageRole.HARNESS.value
-            ):
-                role = MessageRole.HARNESS
-            case HTTPClient.HTTPConnection(
-                host="localhost", port=MessageRole.SANDBOX.value
-            ):
-                role = MessageRole.SANDBOX
-            case _:
-                role = MessageRole.SYSTEM  # Default role if connection type is unknown
-
-        # contents order is [response body, HTTP status code, reason phrase]
-        return QueryResult(
-            response.read().decode(), HTTPStatus(response.status), response.reason, role
-        )
-
-
-class SandBox(Provider):
-    """
-    A class to manage connections to a sandbox environment and send queries.
-
-    API:
-        query(url: str, message: Message) -> QueryResult: Sends a query to the sandbox server and returns the result.
-        destroy() -> None: Closes the connection and stops the sandbox container if this instance started it.
-    """
-
-    def __init__(self, new: bool = False, dry_run: bool = False):
-        # Build and run the Docker container for the sandbox server if it's not already running or if a new instance is requested
-        self._owns_container = False
-        self._connection = None
-
-        if not dry_run and (
-            new
-            or not subprocess.run(
-                ["docker", "ps", "-q", "-f", "name=sandbox"],
-                check=True,
-                capture_output=True,
-            ).stdout
-        ):
-            if new:
-                # Clear any stale container holding the name
-                subprocess.run(
-                    ["docker", "rm", "-f", "sandbox"], check=False, capture_output=True
-                )
-
-            subprocess.run(
-                ["docker", "build", "-t", "sandbox", ROOT], check=True, cwd=ROOT
-            )
-            subprocess.run(
-                [
-                    "docker",
-                    "run",
-                    "-d",
-                    "--rm",
-                    "-p",
-                    "7868:7868",
-                    "--name",
-                    "sandbox",
-                    "sandbox",
-                ],
-                check=True,
-            )
-            self._owns_container = True
-
-        if not dry_run:
-            self._connection = Provider._establish_sandbox()
-
-    def destroy(self) -> None:
-        """
-        Close the connection, then stop the container if this instance started it.
-        """
-        if self._connection:
-            self._connection.close()
-            # If this instance owns the container, stop it
-            if getattr(self, "_owns_container", False):
-                subprocess.run(
-                    ["docker", "stop", "sandbox"],
-                    check=False,
-                    capture_output=True,
-                    timeout=30,
-                )
-                self._owns_container = False
-            self._connection = None
-
-    def query(self, url: str, message: Message) -> QueryResult:
-        """
-        Sends a query to the sandbox server.
-
-        Args:
-            url (str): The URL to send the query to.
-            message (Message): The message to send.
-
-        Returns:
-            QueryResult: The result of the query.
-        """
-        assert self._connection is not None, "Connection has not been established."
-        return Provider._send_request(self._connection, url, message.content)

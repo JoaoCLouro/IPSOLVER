@@ -49,15 +49,14 @@ services:
       context: .
       target: app
     profiles: ["app"]
+    init: true
     mem_limit: 1g
     # Process threads container limiter (increase if too little)
     pids_limit: 200
     stdin_open: true
     tty: true
     environment:
-      - OLLAMA_BASE_URL=http://ollama:11434
-      - SANDBOX_URL=http://sandbox:8080
-      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3:4b}
+      - IPSOLVER_CONFIG=/app/config.toml
     depends_on:
       ollama:
         condition: service_healthy
@@ -71,6 +70,8 @@ services:
       - exec
     volumes:
       - harness-data:/data
+      # Mounts the default config file to the container as read-only
+      - ./config/defaults.toml:/app/config.toml:ro
     read_only: true
     # Tmp folder
     tmpfs:
@@ -86,6 +87,7 @@ services:
     build:
       context: .
       target: sandbox
+    init: true
     # File struct ownership setter
     user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     mem_limit: 2g
@@ -107,6 +109,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+      - /opt/pyright-cache
     cap_drop:
       - ALL
     security_opt:
