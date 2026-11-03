@@ -1,73 +1,42 @@
 import inspect
 from collections.abc import Callable
-from typing import get_type_hints
 
-from ipsolver.defaults import TYPE_MAP
-
-# from pydantic import BaseModel
-
-
-"""
-ABOUT:
-Converts python functions to OLLAMA JSON schema format.
-
----
-NOTE: pode-se usar pydantic para fazer isto automaticamente
-https://docs.ollama.com/capabilities/structured-outputs#python-2
----
-
-The current version is a manual implementation.
-"""
+from pydantic import create_model
 
 
 def func_to_schema(func: Callable[..., object]) -> dict[str, object]:
     """
-    Extracts name, docstring + parameters of a python func and returns a dictionary of JSON Ollama Schema
-
-    Args:
-        func (Callable[..., object]): The python function to be converted to JSON schema.
-
-    Returns:
-        dict[str, object]: A dictionary representing the JSON schema of the function.
+    Extracts name, docstring + parameters of a python func and returns a dictionary
+    of JSON schema using Pydantic's dynamic model creation.
     """
-
-    # obtain function name and docstring
     func_name = func.__name__
     func_doc = inspect.getdoc(func) or ""
 
-    # mapping of parameters and their types
-    func_parameters = inspect.signature(func).parameters
-    type_hints = get_type_hints(func)
+    sig = inspect.signature(func)
+    fields = {}
 
-    # build JSON schema for parameters
-    properties: dict[str, dict[str, str]] = {}
-    required: list[str] = []
-
-    # iterate over parameters and build JSON schema
-    for param_name, param in func_parameters.items():
-        # skip 'self' parameter for methods
-        if param_name == "self":
+    for name, param in sig.parameters.items():
+        if name == "self":
             continue
 
-        # obtain python type, default str
-        py_type = type_hints.get(param_name, str)
-        json_type = TYPE_MAP.get(py_type, "string")
+        # Map type annotation (fallback to str if missing)
+        annotation = (
+            param.annotation if param.annotation != inspect.Parameter.empty else str
+        )
 
-        properties[param_name] = {"type": json_type}
+        # Map default value (use Ellipsis `...` to mark as required in Pydantic)
+        default = param.default if param.default != inspect.Parameter.empty else ...
 
-        # if parameter has no default value, add to required list
-        if param.default is inspect.Parameter.empty:
-            required.append(param_name)
-    # return the JSON schema
+        fields[name] = (annotation, default)
+
+    # Dynamically generate a Pydantic BaseModel for the parameters
+    ParamModel = create_model(f"{func_name}Parameters", **fields)
+
     return {
         "type": "function",
         "function": {
             "name": func_name,
             "description": func_doc,
-            "parameters": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-            },
+            "parameters": ParamModel.model_json_schema(),
         },
     }

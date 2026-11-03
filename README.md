@@ -188,7 +188,7 @@ curl http://localhost:{LOCALPORT}/api/tags # verify locally if Ollama is working
 
 uv run pytest -v # tests
 
-PYTHONPATH=src python3 -m ipsolver.l2_tools.loop # run main loop
+uv run scripts/runner.sh # run main loop
 
 docker compose down # stop environment
 ```
