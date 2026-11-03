@@ -1,72 +1,80 @@
-# python functions / tools available in the harness
 import os
 import signal
 import subprocess
 from pathlib import Path
+from typing import Annotated
+
+from pydantic import Field
 
 from ..defaults import WORKSPACE_PATH
 from .registry import ToolRegistry
 
-# Global registry instance to hold all registered tools
 registry = ToolRegistry()
 
 
-# o decorador aplica a funçao seguinte
-# ex : registry.register(read_file) => registo da funcao read_file !!!
+def _resolve_safe_path(requested_path: str) -> Path:
+    """Helper to ensure paths stay within WORKSPACE_PATH."""
+    workspace = Path(WORKSPACE_PATH).resolve()
+    # Resolve the requested path relative to the workspace
+    file_path = (workspace / requested_path).resolve()
+
+    if not file_path.is_relative_to(workspace):
+        raise PermissionError(
+            f"Access denied: '{requested_path}' is outside the workspace."
+        )
+    return file_path
+
+
 @registry.register
-def read_file(path: str) -> str:
-    """
-    Reads contents of a text file in the local workspace.
+def read_file(
+    path: Annotated[
+        str,
+        Field(description="The path to the file to read, relative to the workspace."),
+    ],
+) -> str:
+    """Reads contents of a text file in the local workspace."""
+    try:
+        file_path = _resolve_safe_path(path)
+    except PermissionError as e:
+        return f"Error: {e}"
 
-    Args:
-        path (str): The path to the text file.
-
-    Returns:
-        str: The contents of the file, or an error message if the file does not exist.
-    """
-    file_path = Path(path)
     if not file_path.exists():
         return f"Error: File '{path}' does not exist."
     return file_path.read_text(encoding="utf-8")
 
 
 @registry.register
-def write_file(path: str, content: str) -> str:
-    """
-    Writes text in a text file in the local workspace.
+def write_file(
+    path: Annotated[
+        str,
+        Field(description="The path to the file to write, relative to the workspace."),
+    ],
+    content: Annotated[str, Field(description="The text to write to the file.")],
+) -> str:
+    """Writes text in a text file in the local workspace."""
+    try:
+        file_path = _resolve_safe_path(path)
+    except PermissionError as e:
+        return f"Error: {e}"
 
-    Args:
-        path (str): The path to the text file.
-        content (str): The text to write to the file.
-
-    Returns:
-        str: A success or error message.
-    """
-    file_path = Path(path)
+    # Ensure parent directories exist
+    file_path.parent.mkdir(parents=True, exist_ok=True)
     file_path.write_text(content, encoding="utf-8")
     return f"Success: File '{path}' written successfully."
 
 
 @registry.register
-def run_command(command: str, timeout: int = 60) -> str:
-    """
-    Runs a shell command inside the workspace and returns the output and its exit code.
-    Useful if in the future we want to run commands in different languages.
-
-    Args:
-        command (str): The shell command to execute.
-        timeout (int): The maximum time in seconds to wait for the command to complete. Default is 60 seconds.
-
-    Returns:
-        str: The output of the command and its exit code.
-
-    Raises:
-        ValueError: If the command is empty.
-        TimeoutError: If the command takes longer than the specified timeout to complete.
-    """
+def run_command(
+    command: Annotated[str, Field(description="The shell command to execute.")],
+    timeout: Annotated[
+        int, Field(description="The maximum time in seconds to wait. Default is 60.")
+    ] = 60,
+) -> str:
+    """Runs a shell command inside the workspace and returns the output and its exit code."""
     if not command.strip():
         raise ValueError("Empty command provided.")
-    if timeout <= 600:
+
+    if timeout > 600:
         print("Timeout is too large! Setting it to 600 seconds.")
         timeout = 600
     elif timeout <= 0:
@@ -74,14 +82,13 @@ def run_command(command: str, timeout: int = 60) -> str:
         timeout = 60
 
     proc = subprocess.Popen(
-        # Add support for multi lang commands in the future
         ["bash", "-c", command],
         cwd=WORKSPACE_PATH,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
-        errors="replace",  # Replace invalid characters in the output with a replacement character
-        start_new_session=True,  # Start the process in a new session to allow for killing the entire process group on timeout
+        errors="replace",
+        start_new_session=True,
     )
 
     try:

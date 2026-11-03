@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from ipsolver.l3_memory.memory_store import DuplicateEntryError, MemoryStore
+from ipsolver.l4_memory.memory_store import DuplicateEntryError, MemoryStore
 
 
 @pytest.fixture(scope="function")

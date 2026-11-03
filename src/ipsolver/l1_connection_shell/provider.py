@@ -322,6 +322,7 @@ class Provider:
                 messages=wire_messages,
                 tools=tool_schemas or None,
                 stream=False,
+                keep_alive=True,
             )
         except ResponseError as e:
             print(f"\n[DEBUG] Ollama 500 Error: {e.error}\n")

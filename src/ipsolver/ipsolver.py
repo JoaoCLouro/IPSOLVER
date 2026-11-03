@@ -8,9 +8,9 @@ from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 from ipsolver.l1_connection_shell import provider
 from ipsolver.l1_connection_shell.provider import Provider, SandBox
 from ipsolver.l1_connection_shell.sandbox import await_connections
-from ipsolver.l2_tools import repl
-from ipsolver.l2_tools.agentloop import AgentLoop
 from ipsolver.l2_tools.implementations import registry
+from ipsolver.l3_loops import repl
+from ipsolver.l3_loops.agentloop import AgentLoop
 
 LOCAL_ALIASES = provider.LOCAL_ALIASES
 CLOUD_ALIASES: set[str] = getattr(provider, "CLOUD_ALIASES", {"cloud"})

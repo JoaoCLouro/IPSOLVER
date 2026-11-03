@@ -46,9 +46,7 @@ def test_registry_error_handling():
 def test_registry_execution_with_invalid_params():
     invalid_params_result = registry.execute(
         "write_file", {"invalid_param": 123}
-    ).unwrap_else(  # type: ignore (intended behavior for testing)
-        lambda: "Invalid parameters"
-    )
+    ).unwrap_else(lambda: "Invalid parameters")
     assert "Invalid parameters" in invalid_params_result
 
 
@@ -59,42 +57,42 @@ def test_registry_execution_with_missing_params():
     assert "Missing parameters" in missing_params_result
 
 
-def test_registry_write_file_execution_success():
+def test_registry_write_file_execution_success(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ipsolver.l2_tools.implementations.WORKSPACE_PATH", tmp_path)
+
     test_path = "pytest_temp_file_write.txt"
     test_content = "Testing write_file execution."
 
-    try:
-        write_result = registry.execute(
-            "write_file", {"path": test_path, "content": test_content}
-        ).unwrap_else(lambda: "Write operation failed")
+    write_result = registry.execute(
+        "write_file", {"path": test_path, "content": test_content}
+    ).unwrap_else(lambda: "Write operation failed")
 
-        assert "Success" in write_result
+    assert "Success" in write_result
 
-        # Verify file content
-        with open(test_path, "r") as f:
-            content = f.read()
-            assert content == test_content
-
-    finally:
-        pathlib.Path(test_path).unlink(missing_ok=True)
+    workspace_file = tmp_path / test_path
+    assert workspace_file.read_text() == test_content
 
 
-def test_registry_read_file_execution_success():
+def test_registry_read_file_execution_success(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Patch the namespace where the tools actually live
+    monkeypatch.setattr("ipsolver.l2_tools.implementations.WORKSPACE_PATH", tmp_path)
+
     test_path = "pytest_temp_file_read.txt"
     test_content = "Testing read_file execution."
 
-    # Create a temporary file to read
-    with open(test_path, "w") as f:
-        f.write(test_content)
+    workspace_file = tmp_path / test_path
+    workspace_file.parent.mkdir(parents=True, exist_ok=True)
+    workspace_file.write_text(test_content)
 
-    try:
-        read_result = registry.execute("read_file", {"path": test_path}).unwrap_else(
-            lambda: "Read operation failed"
-        )
-        assert read_result == test_content
+    read_result = registry.execute("read_file", {"path": test_path}).unwrap_else(
+        lambda: "Read operation failed"
+    )
 
-    finally:
-        pathlib.Path(test_path).unlink(missing_ok=True)
+    assert read_result == test_content
 
 
 def test_schema_generation():
