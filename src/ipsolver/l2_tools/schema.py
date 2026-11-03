@@ -30,7 +30,8 @@ def func_to_schema(func: Callable[..., object]) -> dict[str, object]:
         fields[name] = (annotation, default)
 
     # Dynamically generate a Pydantic BaseModel for the parameters
-    ParamModel = create_model(f"{func_name}Parameters", **fields)
+    model_name = f"{func_name.title().replace('_', '')}Parameters"
+    ParamModel = create_model(model_name, **fields)  # type: ignore
 
     return {
         "type": "function",
