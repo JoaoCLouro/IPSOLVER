@@ -1,4 +1,4 @@
-from ipsolver.l2_tools.agentloop import AgentLoop
+from ipsolver.l3_loops.agentloop import AgentLoop
 
 from ..l1_connection_shell.provider import Message, MessageRole, QueryError
 

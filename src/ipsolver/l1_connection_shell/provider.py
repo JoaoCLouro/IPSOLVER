@@ -322,7 +322,9 @@ class Provider:
                 messages=wire_messages,
                 tools=tool_schemas or None,
                 stream=False,
+                keep_alive=True,
             )
+
         except ResponseError as e:
             print(f"\n[DEBUG] Ollama 500 Error: {e.error}\n")
             status = (
@@ -330,7 +332,9 @@ class Provider:
                 if e.status_code > 0
                 else HTTPStatus.INTERNAL_SERVER_ERROR.value
             )
-            return QueryResult("", status, e.error, MessageRole.SYSTEM)
+            return QueryResult(
+                f"Error{status}: {e.error}", status, e.error, MessageRole.SYSTEM
+            )
         except httpx.TimeoutException:
             return QueryResult(
                 "",
