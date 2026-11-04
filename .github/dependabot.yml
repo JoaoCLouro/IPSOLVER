@@ -12,13 +12,13 @@ updates:
     groups:
       # Groups Prod dependencies in a single PR
       prod-dependencies:
-        dependency-type: "app-managed"
+        dependency-type: "production"
         patterns:
           - "*"
 
       # Groups Dev dependencies in a single PR
       dev-dependencies:
-        dependency-type: "development-managed"
+        dependency-type: "development"
         patterns:
           - "*"
 
