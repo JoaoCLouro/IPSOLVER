@@ -1,5 +1,7 @@
+import json
 import os
-from collections.abc import Callable
+
+from pydantic import BaseModel, ValidationError
 
 from ipsolver.l1_connection_shell.provider import (
     Message,
@@ -11,6 +13,13 @@ from ipsolver.l1_connection_shell.provider import (
 from ipsolver.l2_tools.registry import ToolRegistry
 
 CHAT_ENDPOINT = os.getenv("OLLAMA_CHAT_ENDPOINT", "/api/chat")
+
+
+class AnalysisResponse(BaseModel):
+    summary: str
+    confidence_score: float
+    tags: list[str]
+    is_actionable: bool
 
 
 class ContextLimitExceededError(Exception):
@@ -82,12 +91,12 @@ class AgentLoop:
                 messages = self._execute_tools(
                     response, self.registry, self.sandbox, messages
                 )
-            elif action == "RETRY_SCHEMA":
+            elif "RETRY_SCHEMA" in action:
                 # If the schema validation fails, we can log the issue and continue
                 messages.append(
                     Message(
                         role=MessageRole.SYSTEM,
-                        content="Schema validation failed. Retrying with updated schema.",
+                        content=f"Schema validation failed due to {action.split('RETRY_SCHEMA: ')[-1]}",
                     )
                 )
             elif action == "EXIT_LOOP":
@@ -104,15 +113,12 @@ class AgentLoop:
         )
 
     @staticmethod
-    def _process_agent_turn(
-        response: Message, schema_validator: Callable[[str], bool] | None = None
-    ) -> str:
+    def _process_agent_turn(response: Message) -> str:
         """
         Processes the agent's response and determines the next action.
 
         Args:
             response (Message): The response from the agent.
-            schema_validator (Optional[Callable]): A callable to validate the response schema.
 
         Returns:
             str: The next action to take based on the response.
@@ -126,8 +132,12 @@ class AgentLoop:
             if response.tool_calls:
                 return "EXECUTE_TOOL"
 
-            if schema_validator and not schema_validator.is_valid(response.content):
-                return "RETRY_SCHEMA"
+            validation_result, validation_message = AgentLoop._validate_response_schema(
+                response.content
+            )
+
+            if not validation_result:
+                return f"RETRY_SCHEMA: {validation_message}"
 
             return "EXIT_LOOP"
 
@@ -140,6 +150,18 @@ class AgentLoop:
         sandbox: SandBox,
         messages: list[Message],
     ) -> list[Message]:
+        """
+        Executes the tools specified in the agent's response.
+
+        Args:
+            response (Message): The response from the agent containing tool calls.
+            registry (ToolRegistry): The registry containing available tools.
+            sandbox (SandBox): The sandbox environment to execute tools.
+            messages (list[Message]): The current conversation messages.
+
+        Returns:
+            list[Message]: Updated list of messages after executing tools.
+        """
         for tool_call in response.tool_calls:
             tool = registry.get(tool_call.name)
             if tool:
@@ -173,3 +195,25 @@ class AgentLoop:
                 )
 
         return messages
+
+    @staticmethod
+    def _validate_response_schema(content: str | None) -> tuple[bool, str]:
+        """
+        Validates the schema of the agent's response content.
+
+        Args:
+            content (str | None): The content of the agent's response.
+
+        Returns:
+            bool: True if the schema is valid, False otherwise.
+        """
+        try:
+            response = json.loads(content) if content else {}  # type: ignore
+            AnalysisResponse(**response)  # type: ignore
+            return True, "Schema validation successful."
+
+        except json.JSONDecodeError:
+            return False, "Invalid JSON format in the response content."
+
+        except ValidationError:
+            return False, "Response content does not match the expected schema."
