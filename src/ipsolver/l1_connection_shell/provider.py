@@ -255,7 +255,7 @@ class Provider:
         self,
         type: str,
         provider: ProviderType = ProviderType.OLLAMA,
-        model: str = os.getenv("OLLAMA_MODEL", "qwen3:4b"),
+        model: str = os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
         dry_run: bool = False,
     ):
         """

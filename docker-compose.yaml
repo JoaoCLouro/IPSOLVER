@@ -33,7 +33,7 @@ services:
     container_name: model-puller
     image: docker.io/ollama/ollama:0.40.6
     # Requires a .env file with OLLAMA_MODEL as a field else pulls the default
-    command: pull ${OLLAMA_MODEL:-qwen3:4b}
+    command: pull ${OLLAMA_MODEL:-qwen2.5:3b}
     environment:
       - OLLAMA_HOST=http://ollama:11434
     depends_on:
