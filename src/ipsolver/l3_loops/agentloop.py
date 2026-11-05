@@ -1,4 +1,5 @@
 import os
+from collections.abc import Callable
 
 from ipsolver.l1_connection_shell.provider import (
     Message,
@@ -10,6 +11,14 @@ from ipsolver.l1_connection_shell.provider import (
 from ipsolver.l2_tools.registry import ToolRegistry
 
 CHAT_ENDPOINT = os.getenv("OLLAMA_CHAT_ENDPOINT", "/api/chat")
+
+
+class ContextLimitExceededError(Exception):
+    """Raised when an agent response exceeds the allowed context limit."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
 
 
 class AgentLoop:
@@ -48,7 +57,7 @@ class AgentLoop:
             try:
                 response = self.client.query(messages, schemas).unwrap_or_else(
                     # Retry query once if the first attempt fails
-                    lambda _: self.client.query(
+                    lambda _, messages=messages: self.client.query(
                         messages,
                         schemas,
                     ).unwrap_or_else(
@@ -68,40 +77,21 @@ class AgentLoop:
             messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
             # Process the response and determine if a tool needs to be invoked
 
-            if response.tool_calls:
-                for tool_call in response.tool_calls:
-                    tool = self.registry.get(tool_call.name)
-                    if tool:
-                        tool_req = Message(
-                            role=MessageRole.HARNESS,
-                            tool_name=tool_call.name,
-                            content=str(tool_call.arguments),
-                        )
-                        # Execute the tool in the sandbox and get the result
-                        result = self.sandbox.query(tool_req).unwrap_or_else(
-                            lambda _, name=tool_call.name: Message(
-                                role=MessageRole.SYSTEM,
-                                content=f"Error: Unable to execute tool '{name}' in the sandbox.",
-                            )
-                        )
-                        # Append the result of the tool execution to the messages
-                        messages.append(
-                            Message(
-                                role=MessageRole.HARNESS,
-                                content=result.content,
-                                tool_calls=(tool_call,),
-                            )
-                        )
-
-                    else:
-                        messages.append(
-                            Message(
-                                role=MessageRole.SYSTEM,
-                                content=f"Error: Tool '{tool_call.name}' not found in the registry.",
-                            )
-                        )
-            else:
-                break  # No tool calls, exit the loop
+            action = self._process_agent_turn(response)
+            if action == "EXECUTE_TOOL":
+                messages = self._execute_tools(
+                    response, self.registry, self.sandbox, messages
+                )
+            elif action == "RETRY_SCHEMA":
+                # If the schema validation fails, we can log the issue and continue
+                messages.append(
+                    Message(
+                        role=MessageRole.SYSTEM,
+                        content="Schema validation failed. Retrying with updated schema.",
+                    )
+                )
+            elif action == "EXIT_LOOP":
+                break
 
             # Return the final response after processing
         return (
@@ -112,3 +102,74 @@ class AgentLoop:
                 content="Command executed successfully, but no response was generated.",
             )
         )
+
+    @staticmethod
+    def _process_agent_turn(
+        response: Message, schema_validator: Callable[[str], bool] | None = None
+    ) -> str:
+        """
+        Processes the agent's response and determines the next action.
+
+        Args:
+            response (Message): The response from the agent.
+            schema_validator (Optional[Callable]): A callable to validate the response schema.
+
+        Returns:
+            str: The next action to take based on the response.
+        """
+        if response.finish_reason == "length":
+            raise ContextLimitExceededError(
+                "The response exceeded the maximum token limit."
+            )
+
+        if response.finish_reason == "stop" or response.finish_reason == "load":
+            if response.tool_calls:
+                return "EXECUTE_TOOL"
+
+            if schema_validator and not schema_validator.is_valid(response.content):
+                return "RETRY_SCHEMA"
+
+            return "EXIT_LOOP"
+
+        return "CONTINUE_LOOP"
+
+    @staticmethod
+    def _execute_tools(
+        response: Message,
+        registry: ToolRegistry,
+        sandbox: SandBox,
+        messages: list[Message],
+    ) -> list[Message]:
+        for tool_call in response.tool_calls:
+            tool = registry.get(tool_call.name)
+            if tool:
+                tool_req = Message(
+                    role=MessageRole.HARNESS,
+                    tool_name=tool_call.name,
+                    content=str(tool_call.arguments),
+                )
+                # Execute the tool in the sandbox and get the result
+                result = sandbox.query(tool_req).unwrap_or_else(
+                    lambda _, name=tool_call.name: Message(
+                        role=MessageRole.SYSTEM,
+                        content=f"Error: Unable to execute tool '{name}' in the sandbox.",
+                    )
+                )
+                # Append the result of the tool execution to the messages
+                messages.append(
+                    Message(
+                        role=MessageRole.HARNESS,
+                        content=result.content,
+                        tool_calls=(tool_call,),
+                    )
+                )
+
+            else:
+                messages.append(
+                    Message(
+                        role=MessageRole.SYSTEM,
+                        content=f"Error: Tool '{tool_call.name}' not found in the registry.",
+                    )
+                )
+
+        return messages

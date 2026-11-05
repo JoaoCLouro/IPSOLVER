@@ -1,13 +1,13 @@
 import enum
 import json
 import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
 
 import httpx
-from ollama import AsyncClient, ChatResponse, Client, ResponseError
+from ollama import ChatResponse, Client, ResponseError
 
 from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 
@@ -116,6 +116,7 @@ class Message:
         content: str,
         tool_calls: tuple[ToolCall, ...] = (),
         tool_name: str | None = None,
+        finish_reason: str = "",
     ):
         self.role: MessageRole = role
         self.content: str = content
@@ -124,6 +125,9 @@ class Message:
         )
         self.tool_name: str | None = (
             tool_name  # on SANDBOX messages carrying a tool result
+        )
+        self.finish_reason: str = (
+            finish_reason  # on the model's final response; "" means not finished yet
         )
 
     def __str__(self):
@@ -279,6 +283,7 @@ class Provider:
         else:
             self.provider = ProviderType.OPENROUTER
             self.model = model
+            # NOT YET IMPLEMENTED: self._client = OpenRouterClient(model=model, api_key=os.getenv("OPENROUTER_API_KEY"))
             self._client = None
             self._async_client = None
 
@@ -309,9 +314,10 @@ class Provider:
                 model=self.model,
                 messages=wire_messages,
                 tools=tool_schemas or None,
-                stream=False,
+                stream=True,
                 keep_alive=True,
             )
+
         except ResponseError as e:
             print(f"\n[DEBUG] Ollama 500 Error: {e.error}\n")
             status = (
@@ -353,122 +359,6 @@ class Provider:
             completion_tokens=chat_response.eval_count or 0,
             finish_reason=chat_response.done_reason or "unknown",
         )
-
-    async def async_query(
-        self,
-        messages: list[Message],
-        tool_schemas: list[dict[str, object]],
-        sandbox: SandBox,
-    ) -> QueryResult:
-        """
-        Asynchronously sends a query to the LLM provider.
-
-        Args:
-            messages (list[Message]): The messages to send.
-            tool_schemas (list[dict]): The schemas of the tools available.
-            sandbox (SandBox): The sandbox environment for executing tool calls.
-
-        Returns:
-            QueryResult: The result of the query.
-        """
-        client = AsyncClient(
-            host=OLLAMA_LOCAL_URL,
-            timeout=httpx.Timeout(300.0, connect=60.0, read=300.0, write=60.0),
-        )
-
-        stream = await client.chat(  # type: ignore
-            model=self.model,
-            messages=self._wire_messages(messages),
-            tools=tool_schemas or None,
-            stream=True,
-            keep_alive=True,
-        )
-
-        messages = await self._handle_stream(
-            stream=stream,
-            messages=messages,
-            tool_schemas=tool_schemas,
-            sandbox=sandbox,
-        )
-
-        content = messages[-1].content if messages else ""
-
-        return QueryResult(
-            content,
-            HTTPStatus.OK.value,
-            "",
-            MessageRole.HARNESS,
-        )
-
-    async def _handle_stream(
-        self,
-        stream: AsyncIterator[ChatResponse],
-        messages: list[Message],
-        tool_schemas: list[dict[str, object]],
-        sandbox: SandBox,
-    ) -> list[Message]:
-        """
-        Asynchronously handles a stream of ChatResponse objects,
-        processing each message and executing any tool calls as needed.
-
-        Args:
-            stream (AsyncIterator[ChatResponse]): An asynchronous iterator of ChatResponse objects.
-            messages (list[Message]): The current list of messages in the conversation.
-            tool_schemas (list[dict[str, object]]): The schemas of the tools available
-            sandbox (SandBox): The sandbox environment for executing tool calls.
-
-        Returns:
-            list[Message]: The updated list of messages after processing the stream.
-        """
-        async for chunk in stream:
-            message = chunk.message
-            print("Analyzing input", end="\n", flush=True)
-
-            if message.tool_calls:
-                print("Executing tools", end="\n", flush=True)
-                for tool_call_data in message.tool_calls:
-                    # Convert the tool call data to a ToolCall object
-                    tool_call = ToolCall(
-                        tool_call_data.function.name,
-                        dict(tool_call_data.function.arguments),
-                    )
-                    tool_req = Message(
-                        role=MessageRole.HARNESS,
-                        tool_name=tool_call.name,
-                        content=str(tool_call.arguments),
-                    )
-                    # Execute the tool in the sandbox and get the result
-                    result = sandbox.query(tool_req).unwrap_or_else(
-                        lambda _, name=tool_call.name: Message(
-                            role=MessageRole.SYSTEM,
-                            content=f"Error: Unable to execute tool '{name}' in sandbox.",
-                        )
-                    )
-                    # Append the result of the tool execution to the messages
-                    messages.append(
-                        Message(
-                            role=MessageRole.HARNESS,
-                            content=result.content,
-                            tool_calls=(tool_call,),
-                        )
-                    )
-
-                    # Refead the updated messages back to the client for further processing
-                    new_stream = await self.client.chat(  # type: ignore
-                        model=self.model,
-                        messages=self._wire_messages(messages),
-                        tools=tool_schemas or None,
-                        stream=True,
-                        keep_alive=True,
-                    )
-
-                    return await self._handle_stream(
-                        new_stream,  # type: ignore
-                        messages,
-                        tool_schemas,
-                        sandbox,
-                    )
-        return messages
 
     def destroy(self) -> None:
         """
