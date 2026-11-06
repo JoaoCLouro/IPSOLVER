@@ -315,7 +315,10 @@ class Provider:
             self.model = model
             # NOT YET IMPLEMENTED: self._client = OpenRouterClient(model=model, api_key=os.getenv("OPENROUTER_API_KEY"))
             self._client = None
-            self._async_client = None
+
+    # ==========================
+    # Public Query Functions
+    # ==========================
 
     def query(
         self, messages: list[Message], tool_schemas: list[dict[str, object]]
@@ -335,6 +338,33 @@ class Provider:
             return QueryResult(
                 "", HTTPStatus.SERVICE_UNAVAILABLE, "No client established."
             )
+
+        elif self.provider == ProviderType.OLLAMA:
+            return self._query_ollama(messages, tool_schemas)
+        elif self.provider == ProviderType.OPENROUTER:
+            return self._query_openrouter(messages, tool_schemas)
+        else:
+            return QueryResult(
+                "", HTTPStatus.SERVICE_UNAVAILABLE, "Unsupported provider."
+            )
+
+    # ==========================
+    # Private Query Functions
+    # ==========================
+
+    def _query_ollama(
+        self, messages: list[Message], tool_schemas: list[dict[str, object]]
+    ) -> QueryResult:
+        """
+        Sends a query to the Ollama LLM provider.
+
+        Args:
+            messages (list[Message]): The messages to send.
+            tool_schemas (list[dict]): The schemas of the tools available.
+
+        Returns:
+            QueryResult: The result of the query.
+        """
 
         wire_messages = self._wire_messages(messages)
 
@@ -403,6 +433,28 @@ class Provider:
             finish_reason=final.done_reason or "unknown",
         )
 
+    def _query_openrouter(
+        self, messages: list[Message], tool_schemas: list[dict[str, object]]
+    ) -> QueryResult:
+        """
+        Sends a query to the OpenRouter LLM provider.
+
+        Args:
+            messages (list[Message]): The messages to send.
+            tool_schemas (list[dict]): The schemas of the tools available.
+
+        Returns:
+            QueryResult: The result of the query.
+        """
+        # NOT YET IMPLEMENTED
+        return QueryResult(
+            "", HTTPStatus.NOT_IMPLEMENTED.value, "OpenRouter not yet implemented."
+        )
+
+    # ==================
+    # Cleanup Functions
+    # ==================
+
     def destroy(self) -> None:
         """
         Close the connection. Safe to call more than once.
@@ -412,6 +464,10 @@ class Provider:
 
     def __exit__(self, exc_type, exc, tb) -> None:  # type: ignore
         self.destroy()
+
+    # =======================
+    # Static Helper Functions
+    # =======================
 
     @staticmethod
     def _wire_messages(messages: list[Message]) -> list[dict[str, object]]:
