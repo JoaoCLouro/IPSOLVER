@@ -1,7 +1,7 @@
 import enum
 import json
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
@@ -257,7 +257,6 @@ class Provider:
 
     def __init__(
         self,
-        type: str,
         provider: ProviderType = ProviderType.OLLAMA,
         model: str = os.getenv("OLLAMA_MODEL", "qwen3:4b"),
         dry_run: bool = False,
@@ -266,22 +265,53 @@ class Provider:
         Initializes the Provider with the specified connection type.
 
         Args:
-            type (str): The type of connection to establish.
             provider (ProviderType): Type of provider in use (OLLAMA, OPENROUTER).
             model (str): The model to use for the connection.
             dry_run (bool): If True, does not establish a connection (used for testing).
         """
 
-        if type in LOCAL_ALIASES:
-            self.provider = ProviderType.OLLAMA
+        self.provider = provider
+        if provider == ProviderType.OLLAMA:
             self.model = model
             self._client = Client(
                 host=OLLAMA_LOCAL_URL,
                 timeout=httpx.Timeout(300.0, connect=60.0, read=300.0, write=60.0),
             )
 
+            # Load the model into memory using a load query to the Ollama client.
+            # This is a blocking call that ensures the model is ready for use.
+            if not dry_run:
+                try:
+                    self._client.generate(
+                        model=model,
+                        prompt="",
+                        keep_alive=-1,
+                        stream=True,
+                    )
+                except ResponseError as e:
+                    raise QueryError(
+                        e.status_code
+                        if e.status_code > 0
+                        else HTTPStatus.INTERNAL_SERVER_ERROR.value,
+                        e.error,
+                    ) from e
+                except httpx.TimeoutException as e:
+                    raise QueryError(
+                        HTTPStatus.GATEWAY_TIMEOUT.value,
+                        "Ollama load timed out.",
+                    ) from e
+                except httpx.TransportError as e:
+                    raise QueryError(
+                        HTTPStatus.SERVICE_UNAVAILABLE.value,
+                        str(e),
+                    ) from e
+                except ConnectionError as e:
+                    raise QueryError(
+                        HTTPStatus.SERVICE_UNAVAILABLE.value,
+                        str(e),
+                    ) from e
+
         else:
-            self.provider = ProviderType.OPENROUTER
             self.model = model
             # NOT YET IMPLEMENTED: self._client = OpenRouterClient(model=model, api_key=os.getenv("OPENROUTER_API_KEY"))
             self._client = None
@@ -310,13 +340,17 @@ class Provider:
 
         # Use the Ollama client to send the message
         try:
-            chat_response: ChatResponse = self._client.chat(  # type: ignore
+            stream: Iterator[ChatResponse] = self._client.chat(  # type: ignore
                 model=self.model,
                 messages=wire_messages,
                 tools=tool_schemas or None,
                 stream=True,
-                keep_alive=True,
+                keep_alive=1,
             )
+
+            # Collect the streamed response so it gets fully consumed and ready to be validated and returned.
+            # This is necessary because the Ollama client streams the response in chunks.
+            collector: list[ChatResponse] = list(stream)
 
         except ResponseError as e:
             print(f"\n[DEBUG] Ollama 500 Error: {e.error}\n")
@@ -344,20 +378,29 @@ class Provider:
                 "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
             )
 
-        reply = chat_response.message
+        if not collector:
+            return QueryResult(
+                "",
+                HTTPStatus.SERVICE_UNAVAILABLE.value,
+                "Empty response from Ollama.",
+                MessageRole.SYSTEM,
+            )
+
+        final = collector[-1]
         return QueryResult(
-            reply.content or "",
+            "".join(c.message.content or "" for c in collector),
             HTTPStatus.OK.value,
             "",
             MessageRole.HARNESS,
             tool_calls=tuple(
-                ToolCall(c.function.name, dict(c.function.arguments))
-                for c in (reply.tool_calls or ())
+                ToolCall(tc.function.name, dict(tc.function.arguments))
+                for c in collector
+                for tc in (c.message.tool_calls or ())
             ),
-            thinking=reply.thinking,
-            prompt_tokens=chat_response.prompt_eval_count or 0,
-            completion_tokens=chat_response.eval_count or 0,
-            finish_reason=chat_response.done_reason or "unknown",
+            thinking="".join(c.message.thinking or "" for c in collector) or None,
+            prompt_tokens=final.prompt_eval_count or 0,
+            completion_tokens=final.eval_count or 0,
+            finish_reason=final.done_reason or "unknown",
         )
 
     def destroy(self) -> None:

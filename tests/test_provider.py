@@ -21,6 +21,7 @@ from ipsolver.l1_connection_shell.provider import (
     Message,
     MessageRole,
     Provider,
+    ProviderType,
     QueryResult,
     ToolCall,
 )
@@ -40,12 +41,12 @@ class FakeClient:
         self.error = error
         self.calls: list[dict[str, Any]] = []
 
-    def chat(self, **kwargs: Any) -> ChatResponse:
+    def chat(self, **kwargs: Any) -> ChatResponse | Iterator[ChatResponse]:
         self.calls.append(kwargs)
         if self.error is not None:
             raise self.error
         assert self.response is not None
-        return self.response
+        return iter([self.response]) if kwargs.get("stream") else self.response
 
 
 def reply(
@@ -84,7 +85,9 @@ ProviderFactory = Callable[[Any], Provider]
 @pytest.fixture
 def make_provider() -> ProviderFactory:
     def build(client: Any) -> Provider:
-        provider = Provider("local", dry_run=True)  # dry_run: no docker calls
+        provider = Provider(
+            ProviderType.OLLAMA, dry_run=True
+        )  # dry_run: no docker calls
         provider._client = client  # type: ignore[assignment]
         return provider
 
@@ -216,7 +219,7 @@ def test_the_model_and_request_mode_are_sent(make_provider: ProviderFactory):
     ask(provider)
 
     assert sent(client)["model"] == provider.model
-    assert sent(client)["stream"] is False
+    assert sent(client)["stream"] is True
 
 
 def test_no_tools_are_sent_as_none_not_an_empty_list(make_provider: ProviderFactory):
@@ -375,7 +378,9 @@ def test_a_connection_error_becomes_a_503_with_its_message(
 
 
 def test_a_provider_without_a_client_answers_503_and_sends_nothing():
-    provider = Provider("cloud", dry_run=True)  # no client is created for cloud
+    provider = Provider(
+        ProviderType.OPENROUTER, dry_run=True
+    )  # no client is created for cloud
 
     result = ask(provider)
 
@@ -413,7 +418,7 @@ def test_a_server_that_drops_the_connection_becomes_a_503(
 
 
 def real_client_provider(port: int, timeout: float) -> Provider:
-    provider = Provider("local", dry_run=True)
+    provider = Provider(ProviderType.OLLAMA, dry_run=True)
     provider._client = Client(host=f"http://127.0.0.1:{port}", timeout=timeout)
     return provider
 
