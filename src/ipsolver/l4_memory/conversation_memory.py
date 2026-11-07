@@ -1,8 +1,8 @@
 import json
 from uuid import uuid4
 
-from src.ipsolver.l1_connection_shell.provider import Message
-from src.ipsolver.l4_memory.memory_store import MemoryStore
+from ipsolver.l1_connection_shell.provider import Message
+from ipsolver.l4_memory.memory_store import MemoryStore
 
 
 def save_buffer(store: MemoryStore, session_id: str, history: list[Message]):
