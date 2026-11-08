@@ -5,7 +5,7 @@ from ipsolver.l1_connection_shell.provider import Message
 from ipsolver.l4_memory.memory_store import MemoryStore
 
 
-def save_buffer(store: MemoryStore, session_id: str, history: list[Message]):
+def save_buffer(store: MemoryStore, session_id: str, history: list[Message]) -> None:
     """
     Persist a non-empty conversation buffer as a JSON-encoded memory.
 
