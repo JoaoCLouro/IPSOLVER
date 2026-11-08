@@ -4,6 +4,7 @@ This is a project for the Software Engineering Methods (Práticas de Engenharia 
 
 ---
 
+<<<<<<< HEAD
 ## **Installation**
 
 ## Installing from GitHub
@@ -79,6 +80,13 @@ opting to use it for strict schema validation. Critical architectural parts of t
 dependency-free, directly answering to the assignment.
 
 ## Existing containers
+=======
+## Architectural Decisions
+
+The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation.  Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
+
+## **Existing containers**
+>>>>>>> ad48bb9 (docs: updated read me with pydantic usage info)
 
 In the current stage of this project there are 3 main containers:
 
