@@ -1,4 +1,4 @@
-OLLAMA_MODEL = "qwen2.5:3b"
+OLLAMA_MODEL = "qwen3:1.7b"
 HOST_UID = 1000
 HOST_GID = 1000
 

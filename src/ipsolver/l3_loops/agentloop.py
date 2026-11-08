@@ -1,4 +1,7 @@
+import json
 import os
+
+from pydantic import BaseModel, ValidationError
 
 from ipsolver.l1_connection_shell.provider import (
     Message,
@@ -10,6 +13,21 @@ from ipsolver.l1_connection_shell.provider import (
 from ipsolver.l2_tools.registry import ToolRegistry
 
 CHAT_ENDPOINT = os.getenv("OLLAMA_CHAT_ENDPOINT", "/api/chat")
+
+
+class AnalysisResponse(BaseModel):
+    summary: str
+    confidence_score: float
+    tags: list[str]
+    is_actionable: bool
+
+
+class ContextLimitExceededError(Exception):
+    """Raised when an agent response exceeds the allowed context limit."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
 
 
 class AgentLoop:
@@ -48,7 +66,7 @@ class AgentLoop:
             try:
                 response = self.client.query(messages, schemas).unwrap_or_else(
                     # Retry query once if the first attempt fails
-                    lambda _: self.client.query(
+                    lambda _, messages=messages: self.client.query(
                         messages,
                         schemas,
                     ).unwrap_or_else(
@@ -68,40 +86,21 @@ class AgentLoop:
             messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
             # Process the response and determine if a tool needs to be invoked
 
-            if response.tool_calls:
-                for tool_call in response.tool_calls:
-                    tool = self.registry.get(tool_call.name)
-                    if tool:
-                        tool_req = Message(
-                            role=MessageRole.HARNESS,
-                            tool_name=tool_call.name,
-                            content=str(tool_call.arguments),
-                        )
-                        # Execute the tool in the sandbox and get the result
-                        result = self.sandbox.query(tool_req).unwrap_or_else(
-                            lambda _, name=tool_call.name: Message(
-                                role=MessageRole.SYSTEM,
-                                content=f"Error: Unable to execute tool '{name}' in the sandbox.",
-                            )
-                        )
-                        # Append the result of the tool execution to the messages
-                        messages.append(
-                            Message(
-                                role=MessageRole.HARNESS,
-                                content=result.content,
-                                tool_calls=(tool_call,),
-                            )
-                        )
-
-                    else:
-                        messages.append(
-                            Message(
-                                role=MessageRole.SYSTEM,
-                                content=f"Error: Tool '{tool_call.name}' not found in the registry.",
-                            )
-                        )
-            else:
-                break  # No tool calls, exit the loop
+            action = self._process_agent_turn(response)
+            if action == "EXECUTE_TOOL":
+                messages = self._execute_tools(
+                    response, self.registry, self.sandbox, messages
+                )
+            elif "RETRY_SCHEMA" in action:
+                # If the schema validation fails, we can log the issue and continue
+                messages.append(
+                    Message(
+                        role=MessageRole.SYSTEM,
+                        content=f"Schema validation failed due to {action.split('RETRY_SCHEMA: ')[-1]}",
+                    )
+                )
+            elif action == "EXIT_LOOP":
+                break
 
             # Return the final response after processing
         return (
@@ -112,3 +111,109 @@ class AgentLoop:
                 content="Command executed successfully, but no response was generated.",
             )
         )
+
+    @staticmethod
+    def _process_agent_turn(response: Message) -> str:
+        """
+        Processes the agent's response and determines the next action.
+
+        Args:
+            response (Message): The response from the agent.
+
+        Returns:
+            str: The next action to take based on the response.
+        """
+        if response.finish_reason == "length":
+            raise ContextLimitExceededError(
+                "The response exceeded the maximum token limit."
+            )
+
+        if response.finish_reason == "stop" or response.finish_reason == "load":
+            if response.tool_calls:
+                return "EXECUTE_TOOL"
+
+            validation_result, validation_message = AgentLoop._validate_response_schema(
+                response.content
+            )
+
+            if not validation_result:
+                return f"RETRY_SCHEMA: {validation_message}"
+
+            return "EXIT_LOOP"
+
+        return "CONTINUE_LOOP"
+
+    @staticmethod
+    def _execute_tools(
+        response: Message,
+        registry: ToolRegistry,
+        sandbox: SandBox,
+        messages: list[Message],
+    ) -> list[Message]:
+        """
+        Executes the tools specified in the agent's response.
+
+        Args:
+            response (Message): The response from the agent containing tool calls.
+            registry (ToolRegistry): The registry containing available tools.
+            sandbox (SandBox): The sandbox environment to execute tools.
+            messages (list[Message]): The current conversation messages.
+
+        Returns:
+            list[Message]: Updated list of messages after executing tools.
+        """
+        for tool_call in response.tool_calls:
+            tool = registry.get(tool_call.name)
+            if tool:
+                tool_req = Message(
+                    role=MessageRole.HARNESS,
+                    tool_name=tool_call.name,
+                    content=str(tool_call.arguments),
+                )
+                # Execute the tool in the sandbox and get the result
+                result = sandbox.query(tool_req).unwrap_or_else(
+                    lambda _, name=tool_call.name: Message(
+                        role=MessageRole.SYSTEM,
+                        content=f"Error: Unable to execute tool '{name}' in the sandbox.",
+                    )
+                )
+                # Append the result of the tool execution to the messages
+                messages.append(
+                    Message(
+                        role=MessageRole.HARNESS,
+                        content=result.content,
+                        tool_calls=(tool_call,),
+                    )
+                )
+
+            else:
+                messages.append(
+                    Message(
+                        role=MessageRole.SYSTEM,
+                        content=f"Error: Tool '{tool_call.name}' not found in the registry.",
+                    )
+                )
+
+        return messages
+
+    @staticmethod
+    def _validate_response_schema(content: str | None) -> tuple[bool, str]:
+        """
+        Validates the schema of the agent's response content.
+
+        Args:
+            content (str | None): The content of the agent's response.
+
+        Returns:
+            bool: True if the schema is valid, False otherwise.
+        """
+        try:
+            response = json.loads(content) if content else {}  # type: ignore
+            AnalysisResponse(**response)  # type: ignore
+            return True, "Schema validation successful."
+
+        except json.JSONDecodeError:
+            return False, "Invalid JSON format in the response content."
+
+        except ValidationError:
+            return False, "Response content does not match the expected schema."
