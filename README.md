@@ -193,6 +193,16 @@ uv run scripts/runner.sh # run main loop
 docker compose down # stop environment
 ```
 
+## GUI
+
+A CLI GUI is being implemented with [textual](https://textual.textualize.io/).
+
+Experiment with it:
+
+```bash
+uv run python cli.py
+```
+
 # CI
 
 Github Actions is setup to run **.ci-pre-commit.yml** , which (presently) runs the exact same pre-commit hooks set up in **.pre-commit-config.yaml**. As these hooks can be manually bypassed, this serves as a way to enforce these same rules on the main branch, garanteeing its code quality. It also makes the development process more transparent.
