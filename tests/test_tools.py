@@ -45,7 +45,8 @@ def test_registry_error_handling():
 
 def test_registry_execution_with_invalid_params():
     invalid_params_result = registry.execute(
-        "write_file", {"invalid_param": 123}
+        "write_file",
+        {"invalid_param": 123},  # type: ignore
     ).unwrap_else(lambda: "Invalid parameters")
     assert "Invalid parameters" in invalid_params_result
 
