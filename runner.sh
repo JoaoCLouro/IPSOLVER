@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Builds the images and opens an interactive harness session.
 # Usage: ./init.sh [run|build|logs|down]    (no argument means run)
+
+# Exit on error, treat unset variables as errors, and fail on pipe errors
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"  # so the compose file, .env and ./workspace resolve
 
@@ -31,8 +33,8 @@ case "${1:-run}" in
       exec "${compose[@]}" run --rm -T app  # no terminal, for example in a pipe or CI
     fi
     ;;
-  build) "${compose[@]}" build sandbox app ;;
-  logs)  exec "${compose[@]}" logs -f ;;
-  down)  exec "${compose[@]}" down ;;  # volumes (and so the models) are kept
+  build) "${compose[@]}" build sandbox app ;; # build the images without running
+  logs)  exec "${compose[@]}" logs -f ;;      # follow the logs of all containers
+  down)  exec "${compose[@]}" down ;;         # volumes (and so the models) are kept
   *)     die "usage: $0 [run|build|logs|down]" ;;
 esac

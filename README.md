@@ -60,6 +60,10 @@ Available args for the this files execution are the following:
 
 While in the loop you can prompt the Interface to get an answer back, you can also enter `exit` or `quit` to leave the application caching your session into memory.
 
+### Important
+
+Currently for the program to be able to run **a `GEMINI_API_KEY` ENV_VAR is required to be set**. You can achieve this either with a `.env` file or adding this ENV_VAR to `./config/defaults.toml`.
+
 ---
 
 ## Existing containers
