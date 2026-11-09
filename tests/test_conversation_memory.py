@@ -82,3 +82,61 @@ def test_save_buffer_preserves_history(empty_store: MemoryStore):
 
     assert history == original_messages
     assert [(message.role, message.content) for message in history] == original_contents
+
+
+def test_load_context_uses_recent_conversations_within_budget(empty_store: MemoryStore):
+    from ipsolver.l4_memory.conversation_memory import load_conversation_context
+
+    empty_store.remember("preference", "Do not include this unrelated fact")
+    save_buffer(empty_store, "old", [Message(MessageRole.USER, "Old conversation")])
+    save_buffer(empty_store, "new", [Message(MessageRole.USER, "Recent conversation")])
+
+    context = load_conversation_context(empty_store)
+
+    assert context.index("Recent conversation") < context.index("Old conversation")
+    assert "unrelated fact" not in context
+    assert len(load_conversation_context(empty_store, max_chars=80)) <= 80
+    assert load_conversation_context(empty_store, max_chars=0) == ""
+
+
+def test_load_context_skips_invalid_transcripts(empty_store: MemoryStore):
+    from ipsolver.l4_memory.conversation_memory import load_conversation_context
+
+    for index, fact in enumerate(["not json", "{}", "[]", '[{"role": "user"}]']):
+        empty_store.remember(f"conversation:invalid:{index}", fact)
+
+    assert load_conversation_context(empty_store) == ""
+
+
+def test_repl_loads_context_without_saving_it_again(tmp_path: Path, monkeypatch):
+    from unittest.mock import Mock
+
+    from ipsolver.l3_loops import repl
+
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "data" / "memory.json"
+    store = MemoryStore(str(path))
+    save_buffer(store, "previous", [Message(MessageRole.USER, "My name is André")])
+    inputs = iter(["What is my name?", "exit"])
+    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    agent = Mock()
+
+    def respond(line, history):
+        assert history[0].role == MessageRole.SYSTEM
+        assert "My name is André" in history[0].content
+        return Message(MessageRole.HARNESS, "André")
+
+    agent.run.side_effect = respond
+    repl.run_repl(agent)
+
+    records = MemoryStore(str(path)).recall("conversation:")
+    assert len(records) == 2
+    new_record = next(record for record in records if ":previous:" not in record.title)
+    transcript = json.loads(new_record.fact)
+    assert transcript[0] == {"role": "user", "content": "What is my name?"}
+    assert "My name is André" not in new_record.fact
+
+    # Exiting without a new turn must not create a copy of the loaded history.
+    monkeypatch.setattr("builtins.input", lambda _: "exit")
+    repl.run_repl(agent)
+    assert len(MemoryStore(str(path)).recall("conversation:")) == 2
