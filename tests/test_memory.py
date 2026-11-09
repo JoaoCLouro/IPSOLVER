@@ -92,16 +92,16 @@ def test_get_memory_context_formats_correctly(empty_store: MemoryStore):
 
     context = empty_store.get_full_memory_context()
 
-    # Check if the context string contains the correctly formatted keys and facts
-    assert "[name]: André" in context
-    assert "[role]: Developer" in context
+    # Check if the context dictionary contains the correctly formatted keys and facts
+    assert "'name': 'André'" in str(context)
+    assert "'role': 'Developer'" in str(context)
 
 
 def test_get_memory_context_empty_state(empty_store: MemoryStore):
     context = empty_store.get_full_memory_context()
 
     # Check if an empty store returns the correct fallback message
-    assert context == "No memories saved yet"
+    assert context == {}
 
 
 def test_persistence_across_instances(empty_store: MemoryStore):
