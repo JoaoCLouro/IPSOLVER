@@ -14,6 +14,12 @@ In the current stage of this project there are 3 main containers:
 
 The following sections explain each container a bit deeper.
 
+## **Architectural Decisions**
+
+The project currently uses a "mixed approach" regarding the usage of pydantic as a library,
+opting to use it for strict schema validation. Critical architectural parts of the layers are kept
+dependency-free, directly answering to the assignment.
+
 ---
 
 ### Harness
