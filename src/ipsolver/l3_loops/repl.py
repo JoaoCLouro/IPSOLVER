@@ -1,3 +1,4 @@
+from datetime import datetime
 from uuid import uuid4
 
 from ipsolver.l3_loops.agentloop import AgentLoop
@@ -32,7 +33,7 @@ def run_repl(agent_loop: AgentLoop):
         )
     # Only messages added after this index belong to the new session.
     session_start = len(history)
-
+    current_time = datetime.now()
     try:
         while True:
             try:
@@ -83,6 +84,6 @@ def run_repl(agent_loop: AgentLoop):
     finally:
         try:
             # Exclude loaded context so it is not copied into every new saved session.
-            save_buffer(store, session_id, history[session_start:])
+            save_buffer(store, session_id, history[session_start:], current_time)
         except OSError as exc:
             print(f"Could not save conversation memory: {exc}")

@@ -1,31 +1,32 @@
-import json
+import datetime
 
 from litellm import completion
 
 from ipsolver.l1_connection_shell.provider import Message
-from ipsolver.l4_memory.memory_store import MemoryStore
+from ipsolver.l4_memory.memory_store import MemoryFact, MemoryStore
 
 
-def load_conversation_context(store: MemoryStore) -> list[str]:
+def load_conversation_context(store: MemoryStore) -> dict[str, MemoryFact]:
     """
-    Returns a list of conversation titles from the memory store.
-    Simplified to return only the titles of saved conversations, without their content.
-    Returning the full content of conversations is not necessary for the REPL context
-    as store already provides the ability to recall specific conversations when needed,
-    and this approach avoids overwhelming the user with too much information.
+    Returns a dictionary of conversation titles and their corresponding memory facts from the memory store.
+    Returns Facts for all conversations, including those that have been recalled or are currently active.
+    A Fact makes used memory smaller and more efficient to pass to the llm, as it only contains the title, id, conversation_id, and created_at timestamp.
 
     Args:
         store: Memory store containing the saved conversations.
 
     Returns:
-        A list of conversation titles as strings, or an empty list if no
-        valid conversations are available.
+        dict[str, MemoryFact]: A dictionary where the keys are the titles of the conversations and the values are the corresponding memory facts.
     """
+    return store.get_full_memory_context()
 
-    return [title for title in store.get_full_memory_context()]
 
-
-def save_buffer(store: MemoryStore, session_id: str, history: list[Message]) -> None:
+def save_buffer(
+    store: MemoryStore,
+    session_id: str,
+    history: list[Message],
+    time: datetime.datetime,
+) -> None:
     """
     Persist a non-empty conversation buffer as a JSON-encoded memory.
 
@@ -36,9 +37,6 @@ def save_buffer(store: MemoryStore, session_id: str, history: list[Message]) -> 
         store: Memory store used to persist the conversation.
         session_id: Identifier of the session this buffer belongs to.
         history: Messages to save, including their roles and content.
-
-    Returns:
-        None.
     """
 
     if not history:
@@ -50,9 +48,10 @@ def save_buffer(store: MemoryStore, session_id: str, history: list[Message]) -> 
     ]
 
     store.remember(
-        # Using UUID to ensure each title is unique
-        title=f"conversation:{_get_conversation_title(history[0].content, store)}:{session_id}",
-        fact=json.dumps(transcript, ensure_ascii=False),
+        title=_get_conversation_title(history[0].content, store),
+        session_id=session_id,
+        time=time,
+        messages=transcript,
     )
 
 
@@ -61,12 +60,13 @@ def _get_conversation_title(first_user_message: str, store: MemoryStore) -> str:
     Generates a unique title for a conversation based on the session ID.
 
     Args:
-        session_id: Identifier of the session.
+        first_user_message: The first message from the user.
+        store: The memory store.
 
     Returns:
         A string representing the unique title for the conversation.
     """
-    existing_titles = ", ".join(load_conversation_context(store))
+    existing_titles = ", ".join(store.get_full_memory_context().keys())
     system_prompt = (
         "Generate a concise 3-5 word title for this prompt. Return ONLY the title. "
         "No quotes. You can't use any of the following titles as they are already in use: "
