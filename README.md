@@ -160,19 +160,23 @@ To be continued
 
 Conversation memory uses the JSON-backed `MemoryStore` through `src/ipsolver/l4_memory/conversation_memory.py`. The [REPL](#repl) manages persistence across sessions:
 
-- saves message roles and content on exit, using a unique `conversation:<session_id>:<unique_id>` title;
+- validates and saves message roles and content on exit under a Gemini-generated title, used as the dictionary key;
 - loads valid conversations at startup, newest first, as historical reference for the model;
 - limits loaded text to 6,000 characters and excludes it from subsequent saves to avoid copying old conversations;
 - ignores empty sessions and reports file-writing errors.
 
+Pydantic models in `src/ipsolver/l4_memory/models.py` validate records and transcripts with strict field types and reject unexpected fields. Records contain `title`, `data` (the Python `fact` field), `created_at`, and an optional `session_id` identifying conversations. Saves use a temporary file and atomic replacement; invalid files raise validation errors without being modified. No legacy-format conversion is performed.
+
 Memory is stored in `data/memory.json`, relative to the working directory. In Docker, this resolves to `/data/data/memory.json` in the persistent `harness-data` volume.
+
+Title generation uses LiteLLM with `gemini/gemini-3.5-flash-lite` (this is yet to be changed)
 
 The character limit is not a token limit. Semantic search, summarization, tool-call replay, and periodic checkpoints are not implemented; forced termination can lose the current session.
 
 Run the memory tests:
 
 ```bash
-uv run pytest tests/test_conversation_memory.py tests/test_memory.py -v
+uv run pytest tests/test_conversation_memory.py tests/test_memory.py tests/test_memory_models.py -v
 ```
 
 ---
