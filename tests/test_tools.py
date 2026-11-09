@@ -99,3 +99,38 @@ def test_registry_read_file_execution_success(
 def test_schema_generation():
     schemas = registry.get_schemas()
     assert len(schemas) > 0, "Expected registered schemas, got 0"
+
+
+def test_registry_explore_path_execution_success(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ipsolver.l2_tools.implementations.WORKSPACE_PATH", tmp_path)
+
+    # Create dummy directory structure
+    sub_dir = tmp_path / "subdir"
+    sub_dir.mkdir()
+    (sub_dir / "nested_file.txt").write_text("hello")
+    (tmp_path / "top_file.txt").write_text("world")
+
+    result = registry.execute(
+        "explore_path", {"path": ".", "max_depth": 2}
+    ).unwrap_else(lambda: "Exploration failed")
+
+    assert "[DIR] subdir" in result
+    assert "[FILE] top_file.txt" in result
+    assert "[FILE] nested_file.txt" in result
+
+
+def test_registry_explore_path_max_depth_truncation(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ipsolver.l2_tools.implementations.WORKSPACE_PATH", tmp_path)
+
+    nested = tmp_path / "dir1" / "dir2"
+    nested.mkdir(parents=True)
+
+    result = registry.execute(
+        "explore_path", {"path": ".", "max_depth": 1}
+    ).unwrap_else(lambda: "Exploration failed")
+
+    assert "(max depth)" in result
