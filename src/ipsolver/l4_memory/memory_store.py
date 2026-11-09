@@ -18,23 +18,30 @@ class DuplicateEntryError(Exception):
 
 class MemoryStore:
     """
-    A JSON-backed repository for managing an agent's long-term memory.
-    Handles persistent storage, memory retrieval, and substring-based searches.
+    Persist Pydantic-validated memories in a title-keyed JSON file.
 
-    API:
-        - remember(title: str, fact: str) -> MemoryRecord: Creates a new memory record. Raises DuplicateEntryError if the title already exists.
-        - forget(title: str) -> bool: Removes a specific memory by its title.
-        - recall(query: str) -> list[MemoryRecord]: Searches for memories containing the query.
-        - get_full_memory_context() -> str: Returns all saved memory as a single string.
+    Records are loaded once per instance. Changes rewrite the file using a
+    temporary file and atomic replacement. Failed saves restore the affected
+    in-memory entry. Separate instances do not synchronize their caches or
+    coordinate concurrent writes.
+
+    Recall searches both titles and fact text. Conversation selection and
+    context size limits are handled by conversation_memory.
     """
 
     def __init__(self, path_to_file: str = "data/memory.json"):
         """
-        Initializes the memory store and loads any existing records from disk into a cache
-        dictionary (self.memories) to quicker access.
+        Initialize the store and load any existing memory file.
 
         Args:
-            path_to_file (str): The file path where the JSON data will be saved.
+            path_to_file: JSON file path, relative to the working directory unless
+                absolute. Defaults to 'data/memory.json'. A missing file creates an
+                empty in-memory store; directories are created on the first save.
+
+        Raises:
+            ValidationError: If stored JSON or record fields are invalid.
+            DuplicateEntryError: If stored records contain duplicate titles.
+            OSError: If an existing file cannot be read.
         """
         self._memories_file = Path(path_to_file)
         self._memories: dict[str, MemoryRecord] = {}
@@ -42,10 +49,14 @@ class MemoryStore:
 
     def _load(self) -> None:
         """
-        Load and validate stored memories.
+        Validate stored records and index them by their titles.
+
+        Missing files are ignored. The cache is replaced only after all records
+        have been validated. Invalid files are left untouched; no legacy-format
+        conversion or corruption recovery is performed.
 
         Raises:
-            ValidationError: If the file contains invalid JSON or memory data.
+            ValidationError: If JSON or record fields fail Pydantic validation.
             DuplicateEntryError: If multiple records have the same title.
             OSError: If the file cannot be read.
         """
@@ -68,9 +79,16 @@ class MemoryStore:
 
     def _save(self) -> None:
         """
-        Rewrites the whole file atomically: write to a temp file in the same
-        directory, then rename it over the target, so a crash mid-write can never
-        leave a half-written memory file.
+        Serialize the cache and atomically replace the memory file.
+
+        Write UTF-8 JSON to a temporary file in the target directory, then replace
+        the destination. Use the 'data' alias for fact text and omit None session
+        IDs. Atomic replacement avoids exposing a partially written target file;
+        it does not provide concurrent-writer coordination or fsync durability.
+
+        Raises:
+            PydanticSerializationError: If a record cannot be serialized.
+            OSError: If directories, temporary files, or replacement operations fail.
         """
         self._memories_file.parent.mkdir(parents=True, exist_ok=True)
         payload = MEMORY_FILE_ADAPTER.dump_json(
@@ -94,18 +112,24 @@ class MemoryStore:
         self, title: str, fact: str, *, session_id: str | None = None
     ) -> MemoryRecord:
         """
-        Creates a new memory record, saves it to disk, and returns the record.
+        Validate and persist a new record under its exact title.
+
+        Assign a UTC creation timestamp. If saving fails, remove the newly added
+        entry from the cache before propagating the error.
 
         Args:
-            title (str): The unique identifier/summary for this memory.
-            fact (str): The detailed information to remember.
-            session_id: Optional session identifier for a conversation record.
+            title: Unique, case-sensitive dictionary key for the memory.
+            fact: Plain fact text or a JSON-encoded transcript. Transcript contents
+                are validated separately by conversation_memory.
+            session_id: Optional session identifier marking a conversation record.
 
         Returns:
-            MemoryRecord: The created record.
+            The validated record after it has been saved successfully.
 
         Raises:
-            DuplicateEntryError: If a memory with the same title already exists.
+            DuplicateEntryError: If the exact title already exists.
+            ValidationError: If record fields have invalid types.
+            OSError: If the memory file cannot be written.
         """
         if self._memories.get(title):
             raise DuplicateEntryError(f"Memory with title '{title}' already exists.")
@@ -127,13 +151,18 @@ class MemoryStore:
 
     def forget(self, title: str) -> bool:
         """
-        Removes a specific memory by its key and updates the storage file.
+        Delete a record by its exact title and persist the change.
+
+        Restore the removed record in the cache if saving fails.
 
         Args:
-            title (str): The unique identifier of the memory to delete.
+            title: Exact, case-sensitive title of the record to remove.
 
         Returns:
-            bool: True if the memory was successfully deleted, False if it didn't exist.
+            True after successful deletion, or False if the title does not exist.
+
+        Raises:
+            OSError: If the updated memory file cannot be written.
         """
         record = self._memories.pop(title, None)
         if record is None:
@@ -147,13 +176,16 @@ class MemoryStore:
 
     def recall(self, query: str) -> list[MemoryRecord]:
         """
-        Searches all stored memories for a specific phrase.
+        Find records containing a substring in their title or fact text.
+
+        Search the current cache without reading or changing the memory file.
 
         Args:
-            query (str): The substring to search for.
+            query: Case-insensitive substring, with surrounding whitespace ignored.
+                An empty or whitespace-only query matches every record.
 
         Returns:
-            list[MemoryRecord]: A list of records where the query appears in either the key or the fact.
+            Matching records in cache insertion order, or an empty list.
         """
         clean_query = query.strip().lower()
 
@@ -169,10 +201,14 @@ class MemoryStore:
 
     def get_full_memory_context(self) -> str:
         """
-        Searches and compacts all the saved context to hand to the llm
+        Format all cached memories as unbounded reference text.
+
+        This method does not summarize, filter, or truncate records. Use
+        load_conversation_context() for bounded conversation context.
 
         Returns:
-            str: All the context saved separated by a line separator ("\n"), or "No memories saved yet" if the memory data is empty.
+            Newline-separated '[title]: fact' entries in cache insertion order,
+            or 'No memories saved yet' when the store is empty.
         """
         if not self._memories:
             return "No memories saved yet"
