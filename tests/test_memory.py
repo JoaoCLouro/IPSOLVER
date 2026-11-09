@@ -118,37 +118,6 @@ def test_persistence_across_instances(empty_store: MemoryStore):
     assert reloaded_store._memories[test_title].fact == test_fact  # type: ignore
 
 
-def test_loads_integer_keyed_conversations_with_their_original_title(tmp_path: Path):
-    import json
-
-    path = tmp_path / "memory.json"
-    messages = [{"role": "user", "content": "Remember André"}]
-    path.write_text(
-        json.dumps(
-            {
-                "7": {
-                    "title": "Project discussion",
-                    "session_id": "session-1",
-                    "started_at": "2026-11-09T12:00:00+00:00",
-                    "last_updated_at": "2026-11-09T12:00:00+00:00",
-                    "messages": messages,
-                }
-            }
-        )
-    )
-
-    store = MemoryStore(str(path))
-    (record,) = store.recall("André")
-    assert record.title == "Project discussion"
-    assert record.session_id == "session-1"
-    assert json.loads(record.fact) == messages
-
-    store.remember("New fact", "Python")
-    saved = json.loads(path.read_text())
-    assert set(saved) == {"Project discussion", "New fact"}
-    assert MemoryStore(str(path)).recall("André")[0] == record
-
-
 def test_failed_save_keeps_existing_file_and_memory(
     empty_store: MemoryStore, monkeypatch
 ):

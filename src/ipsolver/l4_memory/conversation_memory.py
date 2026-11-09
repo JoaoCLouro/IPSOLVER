@@ -1,16 +1,16 @@
-import json
-
 from litellm import completion
+from pydantic import ValidationError
 
 from ipsolver.l1_connection_shell.provider import Message
 from ipsolver.l4_memory.memory_store import MemoryStore
+from ipsolver.l4_memory.models import TRANSCRIPT_ADAPTER, ConversationMessage
 
 
 def load_conversation_context(store: MemoryStore, max_chars: int = 6000) -> str:
     """
     Load recent saved conversation blocks within a character budget.
 
-    Include session records and legacy conversation-prefixed records, ordered from
+    Include records associated with a session, ordered from
     newest to oldest. Skip empty or invalid transcripts and truncate conversation blocks
     as needed to stay within the budget.
 
@@ -28,12 +28,7 @@ def load_conversation_context(store: MemoryStore, max_chars: int = 6000) -> str:
         return ""
 
     records = sorted(
-        (
-            record
-            for record in store.recall("")
-            # Keep legacy conversations and new records with explicit session metadata.
-            if record.session_id is not None or record.title.startswith("conversation:")
-        ),
+        (record for record in store.recall("") if record.session_id is not None),
         key=lambda record: record.created_at,
         reverse=True,  # Give the newest conversations priority within the budget.
     )
@@ -42,17 +37,10 @@ def load_conversation_context(store: MemoryStore, max_chars: int = 6000) -> str:
     for record in records:
         # Skip records that do not match the expected conversation format.
         try:
-            transcript = json.loads(record.fact)
-        except json.JSONDecodeError:
+            transcript = TRANSCRIPT_ADAPTER.validate_json(record.fact)
+        except ValidationError:
             continue
-        if not isinstance(transcript, list) or not transcript:
-            continue
-        if not all(
-            isinstance(message, dict)
-            and "role" in message
-            and isinstance(message.get("content"), str)
-            for message in transcript
-        ):
+        if not transcript:
             continue
 
         conversation_block = f"Saved conversation ({record.created_at}):\n{record.fact}"
@@ -88,12 +76,15 @@ def save_buffer(store: MemoryStore, session_id: str, history: list[Message]) -> 
         return
 
     transcript = [
-        {"role": message.role.value, "content": message.content} for message in history
+        ConversationMessage(role=message.role.value, content=message.content)
+        for message in history
     ]
 
     store.remember(
         title=_get_conversation_title(history[0].content, store),
-        fact=json.dumps(transcript, ensure_ascii=False),
+        fact=TRANSCRIPT_ADAPTER.dump_json(transcript, ensure_ascii=False).decode(
+            "utf-8"
+        ),
         session_id=session_id,
     )
 

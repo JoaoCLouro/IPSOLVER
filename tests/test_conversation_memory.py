@@ -114,7 +114,9 @@ def test_load_context_skips_invalid_transcripts(empty_store: MemoryStore):
     from ipsolver.l4_memory.conversation_memory import load_conversation_context
 
     for index, fact in enumerate(["not json", "{}", "[]", '[{"role": "user"}]']):
-        empty_store.remember(f"conversation:invalid:{index}", fact)
+        empty_store.remember(
+            f"Invalid transcript {index}", fact, session_id="invalid-session"
+        )
 
     assert load_conversation_context(empty_store) == ""
 

@@ -1,9 +1,12 @@
-import json
 import os
 import tempfile
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+from ipsolver.l4_memory.models import (
+    MEMORY_FILE_ADAPTER,
+    MemoryRecord,
+)
 
 
 class DuplicateEntryError(Exception):
@@ -11,29 +14,6 @@ class DuplicateEntryError(Exception):
 
     def __init__(self, message: str):
         super().__init__(message)
-
-
-@dataclass(frozen=True)
-class MemoryRecord:
-    """
-    Represents a single memory record with a title, fact, and creation timestamp.
-
-    Accessible attributes:
-        - title (str): The unique identifier or summary for this memory.
-        - fact (str): The detailed information to remember.
-        - created_at (str): The timestamp when the memory was created, in ISO 860
-    """
-
-    title: str
-    fact: str
-    created_at: str
-    session_id: str | None = None
-
-    def to_dict(self) -> dict[str, str]:
-        data = {"title": self.title, "data": self.fact, "created_at": self.created_at}
-        if self.session_id is not None:
-            data["session_id"] = self.session_id
-        return data
 
 
 class MemoryStore:
@@ -61,47 +41,29 @@ class MemoryStore:
         self._load()
 
     def _load(self) -> None:
-        """Load title-keyed memories, accepting the previous integer-keyed format.
+        """
+        Load and validate stored memories.
 
-        Conversion happens in memory; the next successful save writes the
-        title-keyed format. Unreadable files raise an error rather than being
-        silently replaced with an empty store.
+        Raises:
+            ValidationError: If the file contains invalid JSON or memory data.
+            DuplicateEntryError: If multiple records have the same title.
+            OSError: If the file cannot be read.
         """
         if not self._memories_file.exists():
             return
-        raw = json.loads(self._memories_file.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raise TypeError("Memory file must contain an object of records.")
+
+        records = MEMORY_FILE_ADAPTER.validate_json(self._memories_file.read_bytes())
 
         memories: dict[str, MemoryRecord] = {}
-        for key, data in raw.items():
-            if not isinstance(data, dict):
-                raise TypeError(f"Invalid memory record: {key}")
-            if "messages" in data:
-                # Accept conversations saved by the integer-keyed implementation.
-                messages = data["messages"]
-                if not isinstance(messages, list) or not all(
-                    isinstance(message, dict)
-                    and "role" in message
-                    and isinstance(message.get("content"), str)
-                    for message in messages
-                ):
-                    raise ValueError(f"Invalid conversation transcript: {key}")
-                title = data["title"]
-                fact = json.dumps(messages, ensure_ascii=False)
-                created_at = data["started_at"]
-            else:
-                title = data["title"]
-                fact = data["data"]
-                created_at = data["created_at"]
-            if not all(isinstance(value, str) for value in (title, fact, created_at)):
-                raise ValueError(f"Invalid memory fields: {key}")
-            if title in memories:
-                raise DuplicateEntryError(f"Duplicate memory title in file: {title}")
-            session_id = data.get("session_id")
-            if session_id is not None and not isinstance(session_id, str):
-                raise ValueError(f"Invalid session identifier: {key}")
-            memories[title] = MemoryRecord(title, fact, created_at, session_id)
+
+        for record in records.values():
+            if record.title in memories:
+                raise DuplicateEntryError(
+                    f"Duplicate memory title in file: {record.title}"
+                )
+
+            memories[record.title] = record
+
         self._memories = memories
 
     def _save(self) -> None:
@@ -111,14 +73,18 @@ class MemoryStore:
         leave a half-written memory file.
         """
         self._memories_file.parent.mkdir(parents=True, exist_ok=True)
-        raw = {title: record.to_dict() for title, record in self._memories.items()}
-
-        fd, tmp_name = tempfile.mkstemp(
-            dir=self._memories_file.parent, suffix=".tmp", text=True
+        payload = MEMORY_FILE_ADAPTER.dump_json(
+            self._memories,
+            by_alias=True,
+            exclude_none=True,
+            ensure_ascii=False,
+            indent=2,
         )
+
+        fd, tmp_name = tempfile.mkstemp(dir=self._memories_file.parent, suffix=".tmp")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as tmp:
-                json.dump(raw, tmp, indent=2, ensure_ascii=False)
+            with os.fdopen(fd, "wb") as tmp:
+                tmp.write(payload)
             os.replace(tmp_name, self._memories_file)
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
@@ -144,7 +110,12 @@ class MemoryStore:
         if self._memories.get(title):
             raise DuplicateEntryError(f"Memory with title '{title}' already exists.")
 
-        record = MemoryRecord(title, fact, datetime.now(UTC).isoformat(), session_id)
+        record = MemoryRecord(
+            title=title,
+            fact=fact,
+            created_at=datetime.now(UTC).isoformat(),
+            session_id=session_id,
+        )
         self._memories[title] = record
 
         try:
