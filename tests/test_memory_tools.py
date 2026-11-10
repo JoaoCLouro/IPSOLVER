@@ -57,4 +57,6 @@ def test_remember_still_handles_duplicate_keys(monkeypatch):
     store.remember.side_effect = memory_tools.DuplicateEntryError("Duplicate")
     monkeypatch.setattr(memory_tools, "store", store)
 
-    assert "already exists" in memory_tools.remember("project", "Python")
+    result = memory_tools.remember("project", "Python")
+    assert isinstance(result, str)
+    assert "already exists" in result
