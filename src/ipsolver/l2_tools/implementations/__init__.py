@@ -5,6 +5,7 @@ Importing this package loads the built-in tools for both the harness and
 sandbox. Tool modules import _registry directly to avoid circular imports.
 """
 
+from . import git as git
 from ._registry import registry as registry
 from .commands import run_command as run_command
 from .files import read_file as read_file

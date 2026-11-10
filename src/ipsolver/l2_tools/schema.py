@@ -32,12 +32,15 @@ def func_to_schema(func: Callable[..., object]) -> dict[str, object]:
     # Dynamically generate a Pydantic BaseModel for the parameters
     model_name = f"{func_name.title().replace('_', '')}Parameters"
     ParamModel = create_model(model_name, **fields)  # type: ignore
+    parameters = ParamModel.model_json_schema()
+    # Keep the schema shape consistent for tools with no required arguments.
+    parameters.setdefault("required", [])
 
     return {
         "type": "function",
         "function": {
             "name": func_name,
             "description": func_doc,
-            "parameters": ParamModel.model_json_schema(),
+            "parameters": parameters,
         },
     }
