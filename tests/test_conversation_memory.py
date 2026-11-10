@@ -3,19 +3,29 @@ from itertools import count
 from pathlib import Path
 from unittest.mock import Mock
 
+import nltk  # type: ignore[import-untyped]
 import pytest
 
 from ipsolver.l1_connection_shell.provider import Message, MessageRole
-from ipsolver.l4_memory.conversation_memory import _get_conversation_title, save_buffer
+from ipsolver.l4_memory.conversation_memory import _get_conversation_title, save_buffer  # type: ignore
 from ipsolver.l4_memory.memory_store import MemoryStore
 
 
+@pytest.fixture(scope="session", autouse=True)
+def download_nltk_data():
+    nltk.download("punkt_tab", quiet=True)  # pyright: ignore[reportUnknownMemberType]
+
+
 @pytest.fixture(autouse=True)
-def generated_titles(monkeypatch):
+def generated_titles(monkeypatch: pytest.MonkeyPatch) -> None:
     titles = count(1)
+
+    def generate_title(*_: object) -> str:
+        return f"Generated title {next(titles)}"
+
     monkeypatch.setattr(
         "ipsolver.l4_memory.conversation_memory._get_conversation_title",
-        lambda *_: f"Generated title {next(titles)}",
+        generate_title,
     )
 
 
@@ -121,7 +131,9 @@ def test_load_context_skips_invalid_transcripts(empty_store: MemoryStore):
     assert load_conversation_context(empty_store) == ""
 
 
-def test_repl_loads_context_without_saving_it_again(tmp_path: Path, monkeypatch):
+def test_repl_loads_context_without_saving_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
 
     from ipsolver.l3_loops import repl
 
@@ -130,10 +142,10 @@ def test_repl_loads_context_without_saving_it_again(tmp_path: Path, monkeypatch)
     store = MemoryStore(str(path))
     save_buffer(store, "previous", [Message(MessageRole.USER, "My name is André")])
     inputs = iter(["What is my name?", "exit"])
-    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    monkeypatch.setattr("builtins.input", lambda *args: next(inputs))  # type: ignore
     agent = Mock()
 
-    def respond(line, history):
+    def respond(line: str, history: list[Message]) -> Message:
         assert history[0].role == MessageRole.SYSTEM
         assert "My name is André" in history[0].content
         return Message(MessageRole.HARNESS, "André")
@@ -149,7 +161,7 @@ def test_repl_loads_context_without_saving_it_again(tmp_path: Path, monkeypatch)
     assert "My name is André" not in new_record.fact
 
     # Exiting without a new turn must not create a copy of the loaded history.
-    monkeypatch.setattr("builtins.input", lambda _: "exit")
+    monkeypatch.setattr("builtins.input", lambda *args: "exit")  # type: ignore
     repl.run_repl(agent)
     assert len(MemoryStore(str(path)).recall("")) == 2
 

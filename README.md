@@ -4,7 +4,6 @@ This is a project for the Software Engineering Methods (Práticas de Engenharia 
 
 ---
 
-<<<<<<< HEAD
 ## **Installation**
 
 ## Installing from GitHub
@@ -27,6 +26,12 @@ source ipsolver/bin/activate
 # For Windows (not recommended due to Microsoft's major spyware a.k.a Windows, being required)
 python -m venv ipsolver
 C:\Users\Your_Name> ipsolver\Scripts\activate
+```
+
+The current implementation also requires you to download `nltk` datasets for title generations:
+
+```bash
+python -c "import nltk; nltk.download('punkt_tab')"
 ```
 
 ### Dependency fetching
@@ -68,13 +73,6 @@ Currently for the program to be able to run **a `GEMINI_API_KEY` ENV_VAR is requ
 ---
 
 ## Existing containers
-=======
-## Architectural Decisions
-
-The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation.  Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
-
-## **Existing containers**
->>>>>>> ad48bb9 (docs: updated read me with pydantic usage info)
 
 In the current stage of this project there are 3 main containers:
 

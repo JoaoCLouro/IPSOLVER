@@ -1,9 +1,10 @@
 import random
+from typing import cast
 
 from pydantic import ValidationError
-from sumy.nlp.tokenizers import Tokenizer
-from sumy.parsers.plaintext import PlaintextParser
-from sumy.summarizers.lex_rank import LexRankSummarizer
+from sumy.nlp.tokenizers import Tokenizer  # type: ignore[import-not-found]
+from sumy.parsers.plaintext import PlaintextParser  # type: ignore[import-not-found]
+from sumy.summarizers.lex_rank import LexRankSummarizer  # type: ignore[import-not-found]
 
 from ipsolver.l1_connection_shell.provider import Message
 from ipsolver.l4_memory.memory_store import MemoryStore
@@ -120,12 +121,14 @@ def _get_conversation_title(first_user_message: str, store: MemoryStore) -> str:
         random_int = random.randint(1, 1000)
         return f"Untitled conversation {random_int}"
 
-    parser = PlaintextParser.from_string(cleaned_input, Tokenizer("english"))
+    parser = PlaintextParser.from_string(  # type: ignore[reportUnknownMemberType]
+        cleaned_input, Tokenizer("english")
+    )
     summarizer = LexRankSummarizer()
 
     # summary of prompt = title
     # parser returns a tuple of sentence objects, in this case with only 1 value
-    sentences = summarizer(parser.document, 1)
+    sentences = cast(tuple[object, ...], summarizer(parser.document, 1))
     # the title should be summary string of the object OR the prompt itself stripped as a fallback!
     if sentences:
         title = str(sentences[0]).strip()
