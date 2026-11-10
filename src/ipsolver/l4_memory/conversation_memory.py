@@ -1,5 +1,10 @@
-from litellm import completion
+import random
+from typing import cast
+
 from pydantic import ValidationError
+from sumy.nlp.tokenizers import Tokenizer  # type: ignore[import-not-found]
+from sumy.parsers.plaintext import PlaintextParser  # type: ignore[import-not-found]
+from sumy.summarizers.lex_rank import LexRankSummarizer  # type: ignore[import-not-found]
 
 from ipsolver.l1_connection_shell.provider import Message
 from ipsolver.l4_memory.memory_store import MemoryStore
@@ -98,33 +103,36 @@ def save_buffer(store: MemoryStore, session_id: str, history: list[Message]) -> 
 
 def _get_conversation_title(first_user_message: str, store: MemoryStore) -> str:
     """
-    Request a short conversation title from Gemini through LiteLLM.
-
-    Supply existing titles in the prompt to discourage duplicates. The model
-    response is not checked for uniqueness; MemoryStore enforces that on save.
+    Generates a concise conversation title using sumy (NLTK for tokenization and pre-built Lex Rank Summarizer algorithm).
+    English is assumed.
 
     Args:
         first_user_message: First message text used as the title's subject.
         store: Memory store supplying the titles already in use.
 
     Returns:
-        Generated title text with surrounding whitespace removed.
+        Generated title text according to the Lex Rank algorithm, with surrounding whitespace removed.
+        If first_user_message is blank, a default title is returned.
+        If the generated summary (title) is blank, the stripped prompt is returned.
     """
-    existing_titles = ", ".join(record.title for record in store.recall(""))
-    system_prompt = (
-        "Generate a concise 3-5 word title for this prompt. Return ONLY the title. "
-        "No quotes. You can't use any of the following titles as they are already in use: "
-        f"{existing_titles}. You can just make up a new one if needed. If the prompt is empty, return 'Empty Prompt'."
-    )
+    cleaned_input = first_user_message.strip()
 
-    response = completion(
-        model="gemini/gemini-3.5-flash-lite",
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": first_user_message},
-        ],
-        temperature=0.3,
-        max_tokens=15,
-    )
+    if len(cleaned_input) < 1:
+        random_int = random.randint(1, 1000)
+        return f"Untitled conversation {random_int}"
 
-    return response.choices[0].message.content.strip()  # type: ignore
+    parser = PlaintextParser.from_string(  # type: ignore[reportUnknownMemberType]
+        cleaned_input, Tokenizer("english")
+    )
+    summarizer = LexRankSummarizer()
+
+    # summary of prompt = title
+    # parser returns a tuple of sentence objects, in this case with only 1 value
+    sentences = cast(tuple[object, ...], summarizer(parser.document, 1))
+    # the title should be summary string of the object OR the prompt itself stripped as a fallback!
+    if sentences:
+        title = str(sentences[0]).strip()
+        if title:
+            return title
+
+    return cleaned_input  # no sentence found fallback

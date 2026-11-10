@@ -28,6 +28,12 @@ python -m venv ipsolver
 C:\Users\Your_Name> ipsolver\Scripts\activate
 ```
 
+The current implementation also requires you to download `nltk` datasets for title generations:
+
+```bash
+python -c "import nltk; nltk.download('punkt_tab')"
+```
+
 ### Dependency fetching
 
 Then you'd still need to download sync the required dependencies with the specified in the project.
@@ -66,6 +72,12 @@ Currently for the program to be able to run **a `GEMINI_API_KEY` ENV_VAR is requ
 
 ---
 
+## Architectural Decisions
+
+The project currently uses a "mixed approach" regarding the usage of pydantic as a library,
+opting to use it for strict schema validation. Critical architectural parts of the layers are kept
+dependency-free, directly answering to the assignment.
+
 ## Existing containers
 
 In the current stage of this project there are 3 main containers:
@@ -76,11 +88,7 @@ In the current stage of this project there are 3 main containers:
 
 The following sections explain each container a bit deeper.
 
-## Architectural Decisions
 
-The project currently uses a "mixed approach" regarding the usage of pydantic as a library,
-opting to use it for strict schema validation. Critical architectural parts of the layers are kept
-dependency-free, directly answering to the assignment.
 
 ---
 
@@ -223,7 +231,7 @@ It receives the formatted prompt from the user and loop over querying the LLM fo
 
 Conversation memory uses the JSON-backed `MemoryStore` through `src/ipsolver/l4_memory/conversation_memory.py`. The [REPL](#repl) manages persistence across sessions:
 
-- validates and saves message roles and content on exit under a Gemini-generated title, used as the dictionary key;
+- validates and saves message roles and content on exit under a generated title, used as the dictionary key;
 - loads valid conversations at startup, newest first, as historical reference for the model;
 - limits loaded text to 6,000 characters and excludes it from subsequent saves to avoid copying old conversations;
 - ignores empty sessions and reports file-writing errors.
@@ -232,7 +240,8 @@ Pydantic models in `src/ipsolver/l4_memory/models.py` validate records and trans
 
 Memory is stored in `data/memory.json`, relative to the working directory. In Docker, this resolves to `/data/data/memory.json` in the persistent `harness-data` volume.
 
-Title generation uses LiteLLM with `gemini/gemini-3.5-flash-lite` (this is yet to be changed)
+Title generation uses [sumy](https://miso-belica.github.io/sumy/), which uses [NLTK](https://www.nltk.org/index.html) for tokenisation and applies a summarization algorithm. Currently the pre-built Lex Rank algorithm is being used as it is appropriate for relatively short, prompt-like text.
+See [this link](https://www.geeksforgeeks.org/nlp/mastering-text-summarization-with-sumy-a-python-library-overview/) for example implementations.
 
 The character limit is not a token limit. Semantic search, summarization, tool-call replay, and periodic checkpoints are not implemented; forced termination can lose the current session.
 
@@ -273,6 +282,11 @@ Any commit fails if the pre-commit hooks fail.
 
 ```bash
 pre-commit run --all-files
+```
+
+Pre-download NLTK in your local environment
+```bash
+uv run python -c "import nltk; nltk.download('punkt'); nltk.download('punkt_tab')"
 ```
 
 ## Quick Setup

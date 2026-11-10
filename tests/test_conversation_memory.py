@@ -3,19 +3,29 @@ from itertools import count
 from pathlib import Path
 from unittest.mock import Mock
 
+import nltk  # type: ignore[import-untyped]
 import pytest
 
 from ipsolver.l1_connection_shell.provider import Message, MessageRole
-from ipsolver.l4_memory.conversation_memory import _get_conversation_title, save_buffer
+from ipsolver.l4_memory.conversation_memory import _get_conversation_title, save_buffer  # type: ignore
 from ipsolver.l4_memory.memory_store import MemoryStore
 
 
+@pytest.fixture(scope="session", autouse=True)
+def download_nltk_data():
+    nltk.download("punkt_tab", quiet=True)  # pyright: ignore[reportUnknownMemberType]
+
+
 @pytest.fixture(autouse=True)
-def generated_titles(monkeypatch):
+def generated_titles(monkeypatch: pytest.MonkeyPatch) -> None:
     titles = count(1)
+
+    def generate_title(*_: object) -> str:
+        return f"Generated title {next(titles)}"
+
     monkeypatch.setattr(
         "ipsolver.l4_memory.conversation_memory._get_conversation_title",
-        lambda *_: f"Generated title {next(titles)}",
+        generate_title,
     )
 
 
@@ -121,8 +131,9 @@ def test_load_context_skips_invalid_transcripts(empty_store: MemoryStore):
     assert load_conversation_context(empty_store) == ""
 
 
-def test_repl_loads_context_without_saving_it_again(tmp_path: Path, monkeypatch):
-    from unittest.mock import Mock
+def test_repl_loads_context_without_saving_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
 
     from ipsolver.l3_loops import repl
 
@@ -131,10 +142,10 @@ def test_repl_loads_context_without_saving_it_again(tmp_path: Path, monkeypatch)
     store = MemoryStore(str(path))
     save_buffer(store, "previous", [Message(MessageRole.USER, "My name is André")])
     inputs = iter(["What is my name?", "exit"])
-    monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+    monkeypatch.setattr("builtins.input", lambda *args: next(inputs))  # type: ignore
     agent = Mock()
 
-    def respond(line, history):
+    def respond(line: str, history: list[Message]) -> Message:
         assert history[0].role == MessageRole.SYSTEM
         assert "My name is André" in history[0].content
         return Message(MessageRole.HARNESS, "André")
@@ -150,7 +161,7 @@ def test_repl_loads_context_without_saving_it_again(tmp_path: Path, monkeypatch)
     assert "My name is André" not in new_record.fact
 
     # Exiting without a new turn must not create a copy of the loaded history.
-    monkeypatch.setattr("builtins.input", lambda _: "exit")
+    monkeypatch.setattr("builtins.input", lambda *args: "exit")  # type: ignore
     repl.run_repl(agent)
     assert len(MemoryStore(str(path)).recall("")) == 2
 
@@ -165,19 +176,12 @@ def test_generated_title_is_the_persisted_dictionary_key(
     assert data["Generated title 1"]["session_id"] == "session-1"
 
 
-def test_title_generation_preserves_model_and_prompt(
-    empty_store: MemoryStore, monkeypatch
-):
-    from ipsolver.l4_memory import conversation_memory
+def test_title_generation_preserves_model_and_prompt(empty_store: MemoryStore):
 
     empty_store.remember("Existing title", "Some fact")
-    response = Mock()
-    response.choices = [Mock()]
-    response.choices[0].message.content = "  New title  "
-    completion = Mock(return_value=response)
-    monkeypatch.setattr(conversation_memory, "completion", completion)
-    assert _get_conversation_title("Hello", empty_store) == "New title"
-    request = completion.call_args.kwargs
-    assert request["model"] == "gemini/gemini-3.5-flash-lite"
-    assert request["messages"][-1] == {"role": "user", "content": "Hello"}
-    assert "Existing title" in request["messages"][0]["content"]
+
+    prompt = "  This is a short conversation prompt.  "
+    assert (
+        _get_conversation_title(prompt, empty_store)
+        == "This is a short conversation prompt."
+    )

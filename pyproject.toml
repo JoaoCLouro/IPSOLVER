@@ -8,9 +8,11 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
-    "litellm>=1.108.3",
+    "nltk>=3.10.4",
+    "numpy>=2.5.4",
     "ollama>=0.6.3",
     "pydantic>=2.14.1",
+    "sumy>=0.13.0",
 ]
 
 [project.scripts]
