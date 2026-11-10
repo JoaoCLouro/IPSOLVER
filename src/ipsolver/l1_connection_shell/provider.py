@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
+from typing import cast
 
 import httpx
 from ollama import ChatResponse, Client, ResponseError
@@ -271,6 +272,7 @@ class Provider:
         """
 
         self.provider = provider
+        self._client: Client | None
         if provider == ProviderType.OLLAMA:
             self.model = model
             self._client = Client(
@@ -370,7 +372,7 @@ class Provider:
 
         # Use the Ollama client to send the message
         try:
-            stream: Iterator[ChatResponse] = self._client.chat(  # type: ignore
+            stream: Iterator[ChatResponse] = cast(Client, self._client).chat(
                 model=self.model,
                 messages=wire_messages,
                 tools=tool_schemas or None,
@@ -462,7 +464,7 @@ class Provider:
         assert self._client is not None
         self._client.close()
 
-    def __exit__(self, exc_type, exc, tb) -> None:  # type: ignore
+    def __exit__(self, exc_type, exc, tb) -> None:
         self.destroy()
 
     # =======================
