@@ -16,9 +16,8 @@ COPY src ./src
 # Required by the toml file
 COPY README.md ./
 RUN uv sync --frozen --no-dev --no-editable
-# Download NLTK tokenizer data into virtual environment
-RUN /opt/venv/bin/python -c "import nltk; nltk.download('punkt', quiet=True); nltk.download('punkt_tab', quiet=True)"
-
+# Download NLTK tokenizer data directly inside /opt/venv/share/nltk_data
+RUN /opt/venv/bin/python -c "import nltk; nltk.download('punkt', download_dir='/opt/venv/share/nltk_data'); nltk.download('punkt_tab', download_dir='/opt/venv/share/nltk_data')"
 
 FROM base AS app
 # Non-login user with a fixed id (1000 is often taken in Ubuntu-style images)
@@ -47,7 +46,7 @@ COPY README.md ./
 # Runs a warmup to pre-populate the pyright cache, so that the first run of pyright is faster
 RUN UV_PROJECT_ENVIRONMENT=/opt/venv \
     uv sync --frozen --no-editable \
- && /opt/venv/bin/python -c "import nltk; nltk.download('punkt', quiet=True); nltk.download('punkt_tab', quiet=True)" \
+ && /opt/venv/bin/python -c "import nltk; nltk.download('punkt', download_dir='/opt/venv/share/nltk_data'); nltk.download('punkt_tab', download_dir='/opt/venv/share/nltk_data')" \
  && echo 'x: int = 1' > /tmp/warmup.py \
  && /opt/venv/bin/pyright /tmp/warmup.py \
  && rm /tmp/warmup.py \
