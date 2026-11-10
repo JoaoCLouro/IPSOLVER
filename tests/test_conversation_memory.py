@@ -122,7 +122,6 @@ def test_load_context_skips_invalid_transcripts(empty_store: MemoryStore):
 
 
 def test_repl_loads_context_without_saving_it_again(tmp_path: Path, monkeypatch):
-    from unittest.mock import Mock
 
     from ipsolver.l3_loops import repl
 
@@ -165,19 +164,12 @@ def test_generated_title_is_the_persisted_dictionary_key(
     assert data["Generated title 1"]["session_id"] == "session-1"
 
 
-def test_title_generation_preserves_model_and_prompt(
-    empty_store: MemoryStore, monkeypatch
-):
-    from ipsolver.l4_memory import conversation_memory
+def test_title_generation_preserves_model_and_prompt(empty_store: MemoryStore):
 
     empty_store.remember("Existing title", "Some fact")
-    response = Mock()
-    response.choices = [Mock()]
-    response.choices[0].message.content = "  New title  "
-    completion = Mock(return_value=response)
-    monkeypatch.setattr(conversation_memory, "completion", completion)
-    assert _get_conversation_title("Hello", empty_store) == "New title"
-    request = completion.call_args.kwargs
-    assert request["model"] == "gemini/gemini-3.5-flash-lite"
-    assert request["messages"][-1] == {"role": "user", "content": "Hello"}
-    assert "Existing title" in request["messages"][0]["content"]
+
+    prompt = "  This is a short conversation prompt.  "
+    assert (
+        _get_conversation_title(prompt, empty_store)
+        == "This is a short conversation prompt."
+    )

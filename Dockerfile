@@ -16,6 +16,8 @@ COPY src ./src
 # Required by the toml file
 COPY README.md ./
 RUN uv sync --frozen --no-dev --no-editable
+# Download NLTK tokenizer data into virtual environment
+RUN /opt/venv/bin/python -c "import nltk; nltk.download('punkt', quiet=True); nltk.download('punkt_tab', quiet=True)"
 
 
 FROM base AS app
@@ -45,6 +47,7 @@ COPY README.md ./
 # Runs a warmup to pre-populate the pyright cache, so that the first run of pyright is faster
 RUN UV_PROJECT_ENVIRONMENT=/opt/venv \
     uv sync --frozen --no-editable \
+ && /opt/venv/bin/python -c "import nltk; nltk.download('punkt', quiet=True); nltk.download('punkt_tab', quiet=True)" \
  && echo 'x: int = 1' > /tmp/warmup.py \
  && /opt/venv/bin/pyright /tmp/warmup.py \
  && rm /tmp/warmup.py \
