@@ -67,6 +67,9 @@ jobs:
       - name: Run Ruff Format Check
         run: uv run ruff format --check .
 
+      - name: Run Mypy Type Check
+        run: uv run --frozen mypy
+
   # =================
   # Job 3: Test Suite
   # =================

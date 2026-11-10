@@ -66,7 +66,7 @@ class AgentLoop:
             try:
                 response = self.client.query(messages, schemas).unwrap_or_else(
                     # Retry query once if the first attempt fails
-                    lambda _, messages=messages: self.client.query(
+                    lambda _, messages=messages: self.client.query(  # type: ignore[misc]
                         messages,
                         schemas,
                     ).unwrap_or_else(
@@ -172,7 +172,7 @@ class AgentLoop:
                 )
                 # Execute the tool in the sandbox and get the result
                 result = sandbox.query(tool_req).unwrap_or_else(
-                    lambda _, name=tool_call.name: Message(
+                    lambda _, name=tool_call.name: Message(  # type: ignore[misc]
                         role=MessageRole.SYSTEM,
                         content=f"Error: Unable to execute tool '{name}' in the sandbox.",
                     )
@@ -208,8 +208,8 @@ class AgentLoop:
             bool: True if the schema is valid, False otherwise.
         """
         try:
-            response = json.loads(content) if content else {}  # type: ignore
-            AnalysisResponse(**response)  # type: ignore
+            response = json.loads(content) if content else {}
+            AnalysisResponse(**response)
             return True, "Schema validation successful."
 
         except json.JSONDecodeError:

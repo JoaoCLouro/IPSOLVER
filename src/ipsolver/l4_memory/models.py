@@ -49,7 +49,7 @@ class MemoryRecord(BaseModel):
     )
 
     title: str
-    fact: str = Field(alias="data")
+    fact: str = Field(validation_alias="data", serialization_alias="data")
     created_at: str
     session_id: str | None = None
 

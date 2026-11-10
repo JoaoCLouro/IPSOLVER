@@ -10,7 +10,7 @@ from ipsolver.l4_memory.memory_store import MemoryStore
 from ..l1_connection_shell.provider import Message, MessageRole, QueryError
 
 EXIT_COMMANDS = ["exit", "quit"]
-SUPPORTED_COMMANDS = []
+SUPPORTED_COMMANDS: list[str] = []
 
 
 def run_repl(agent_loop: AgentLoop):
