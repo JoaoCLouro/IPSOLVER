@@ -61,7 +61,9 @@ def test_registry_execution_with_missing_params():
 def test_registry_write_file_execution_success(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("ipsolver.l2_tools.implementations.WORKSPACE_PATH", tmp_path)
+    monkeypatch.setattr(
+        "ipsolver.l2_tools.implementations.files.WORKSPACE_PATH", tmp_path
+    )
 
     test_path = "pytest_temp_file_write.txt"
     test_content = "Testing write_file execution."
@@ -79,8 +81,9 @@ def test_registry_write_file_execution_success(
 def test_registry_read_file_execution_success(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Patch the namespace where the tools actually live
-    monkeypatch.setattr("ipsolver.l2_tools.implementations.WORKSPACE_PATH", tmp_path)
+    monkeypatch.setattr(
+        "ipsolver.l2_tools.implementations.files.WORKSPACE_PATH", tmp_path
+    )
 
     test_path = "pytest_temp_file_read.txt"
     test_content = "Testing read_file execution."
@@ -101,12 +104,38 @@ def test_schema_generation():
     assert len(schemas) > 0, "Expected registered schemas, got 0"
 
 
+def test_purpose_modules_share_registered_tools():
+    from ipsolver.l2_tools.implementations import commands, files
+
+    assert registry is files.registry is commands.registry
+    assert registry.get("read_file") is files.read_file
+    assert registry.get("write_file") is files.write_file
+    assert registry.get("run_command") is commands.run_command
+    names = [schema["function"]["name"] for schema in registry.get_schemas()]
+    for name in ("read_file", "write_file", "run_command"):
+        assert names.count(name) == 1
+
+
+def test_registry_run_command_execution_success(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "ipsolver.l2_tools.implementations.commands.WORKSPACE_PATH", tmp_path
+    )
+
+    result = registry.execute(
+        "run_command", {"command": "printf 'command works'"}
+    ).unwrap()
+
+    assert "Exit Code: 0" in result
+    assert "command works" in result
+
+
 def test_registry_explore_path_execution_success(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("ipsolver.l2_tools.implementations.WORKSPACE_PATH", tmp_path)
+    monkeypatch.setattr(
+        "ipsolver.l2_tools.implementations.files.WORKSPACE_PATH", tmp_path
+    )
 
-    # Create dummy directory structure
     sub_dir = tmp_path / "subdir"
     sub_dir.mkdir()
     (sub_dir / "nested_file.txt").write_text("hello")
@@ -124,7 +153,9 @@ def test_registry_explore_path_execution_success(
 def test_registry_explore_path_max_depth_truncation(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("ipsolver.l2_tools.implementations.WORKSPACE_PATH", tmp_path)
+    monkeypatch.setattr(
+        "ipsolver.l2_tools.implementations.files.WORKSPACE_PATH", tmp_path
+    )
 
     nested = tmp_path / "dir1" / "dir2"
     nested.mkdir(parents=True)

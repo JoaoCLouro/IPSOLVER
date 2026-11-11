@@ -59,6 +59,14 @@ repos:
 
   - repo: local
     hooks:
+      - id: mypy
+        name: Run Mypy type checks
+        entry: uv run --frozen mypy
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
+
       - id: pytest-testmon
         name: Run pytest with testmon
         description: Runs pytest with testmon to only run tests affected by code changes.

@@ -116,3 +116,25 @@ def test_persistence_across_instances(empty_store: MemoryStore):
 
     # Check if the loaded record holds the exact same fact we saved earlier
     assert reloaded_store._memories[test_title].fact == test_fact  # type: ignore
+
+
+def test_failed_save_keeps_existing_file_and_memory(
+    empty_store: MemoryStore, monkeypatch
+):
+    from ipsolver.l4_memory import memory_store
+
+    empty_store.remember("Existing", "Keep this")
+
+    def fail_replace(*args):
+        raise OSError("Cannot replace file")
+
+    monkeypatch.setattr(memory_store.os, "replace", fail_replace)
+    with pytest.raises(OSError):
+        empty_store.remember("New", "Do not retain this")
+    with pytest.raises(OSError):
+        empty_store.forget("Existing")
+
+    assert [record.title for record in empty_store.recall("")] == ["Existing"]
+    reloaded = MemoryStore(str(empty_store._memories_file))
+    assert [record.title for record in reloaded.recall("")] == ["Existing"]
+    assert not list(empty_store._memories_file.parent.glob("*.tmp"))

@@ -1,8 +1,87 @@
-**This is a project for the Software Engineering Methods (Práticas de Engenharia de Software) curricular unit.**
+# **IPSOLVER**
 
-The present readme contains all relevant information. Additional helper documents can be found in /docs.
+This is a project for the Software Engineering Methods (Práticas de Engenharia de Software) curricular unit
 
-# Environments Relations
+---
+
+## **Installation**
+
+## Installing from GitHub
+
+You can install the project going directly to the this project [GITHUB PAGE](https://www.github.com/JoaoCLouro/IPSOLVER) and downloading the source code or by cloning the repo with:
+
+```bash
+git clone https://www.github.com/JoaoCLouro/IPSOLVER
+```
+
+### Virtual Environment
+
+Now with the source code on your machine you still need a place where the code is run in isolation and specific dependency versions might be installed. For this effect activate the python virtual environment with:
+
+```bash
+# For MacOS and Linux
+python3 -m venv ipsolver
+source ipsolver/bin/activate
+
+# For Windows (not recommended due to Microsoft's major spyware a.k.a Windows, being required)
+python -m venv ipsolver
+C:\Users\Your_Name> ipsolver\Scripts\activate
+```
+
+The current implementation also requires you to download `nltk` datasets for title generations:
+
+```bash
+python -c "import nltk; nltk.download('punkt_tab')"
+```
+
+### Dependency fetching
+
+Then you'd still need to download sync the required dependencies with the specified in the project.
+For the `uv` package manager (highly recommended due to its speed compare to other options) you can use:
+
+```bash
+# For runtime only dependencies
+uv sync --no-dev
+# For all dependencies
+uv sync
+```
+
+If you are using `pip` or any other package manager you might need to look at the projects `pyproject.toml` file and manually install all dependencies (another pro of using uv).
+
+## Installing through releases
+
+You can also install the project using the `releases` tab on [GitHub](https://www.github.com/JoaoCLouro/IPSOLVER/releases)
+
+In this way you only need to download the release and all the dependencies come already pre-backed into it, so no more work needed!
+
+## Usage
+
+In this project, a `runner.sh` file is available and it automates the building of the docker files and calling of the project modes and containers as well as serving ollama and running the actual program.
+Available args for the this files execution are the following:
+
+* `./runner.sh run`: Default value (run is not required if this mode in intended). Builds all the containers and runs the harness loops.
+* `./runner.sh log`: Outputs a report on the containers usage (similar to docker logs)
+* `./runner.sh down`: Stops the containers keeping their volumes and the models pulled to Ollama (if the case)
+* `./runner.sh build`: Simply build all containers without serving the application
+
+While in the loop you can prompt the Interface to get an answer back, you can also enter `exit` or `quit` to leave the application caching your session into memory.
+
+### Important
+
+Currently for the program to be able to run **a `GEMINI_API_KEY` ENV_VAR is required to be set**. You can achieve this either with a `.env` file or adding this ENV_VAR to `./config/defaults.toml`.
+
+---
+
+## Architectural Decisions
+
+The project currently uses a "mixed approach" regarding the usage of pydantic as a library,
+opting to use it for strict schema validation. Critical architectural parts of the layers are kept
+dependency-free, directly answering to the assignment.
+
+## Existing containers
+## Architectural Decisions
+
+The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation.  Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
 
 ## Architectural Decisions
 
@@ -17,6 +96,8 @@ In the current stage of this project there are 3 main containers:
 * **`SandBox`**: The working environment for the harness to test and execute commands;
 
 The following sections explain each container a bit deeper.
+
+
 
 ---
 
@@ -60,7 +141,7 @@ After an execution, the handler class returns a [Message](#messages) containing 
 
 ---
 
-## **Messages**
+## Messages
 
 The messaging format is preset between the [Harness](#harness) and the each LLM interface (see [Ollama](#ollama)), but the messaging standard between the harness and the [Sandbox](#sandbox) was set by the group.
 
@@ -134,7 +215,7 @@ This messaging structure followed the same approach and decision behind the prev
 
 ---
 
-## **Interaction Loops**
+## Interaction Loops
 
 The main interaction is divided in two loops AN [REPL](#repl) (Read-Eval Print Loop) and an [Agent Loop](#agent-loop).
 The direct communication is managed through the repl and actual reasoning and LLM interaction is done on the agentloop.
@@ -144,18 +225,47 @@ The following sections go a bit deeper on each of this loops responsibilities an
 
 ### REPL
 
-To be continued
+Main loop used to bridge the human interaction with the LLM interface and agent loop.
+Standard REPL, uses the agent loop to interact with the LLM Provider passing it a formatted input from the user.
+Standard exit keywords such as `exit` or `quit` are available, or EOF or Ctrl+C, to end the session. It can also load saved conversation context at startup and saves the current session on exit into specific chat handlers.
 
 ### Agent Loop
 
-To be continued
+Main way to interact with the harness, is the middle man between the sandbox and the LLM interface in use.
+It receives the formatted prompt from the user and loop over querying the LLM for a final output. When no more tool calls are required and the LLM signals a `finish reason` to `exit loop` retrieves the final message output to the repl.
 
 ---
 
-# Techstack and Notes
+## Conversation Memory
+
+Conversation memory uses the JSON-backed `MemoryStore` through `src/ipsolver/l4_memory/conversation_memory.py`. The [REPL](#repl) manages persistence across sessions:
+
+- validates and saves message roles and content on exit under a generated title, used as the dictionary key;
+- loads valid conversations at startup, newest first, as historical reference for the model;
+- limits loaded text to 6,000 characters and excludes it from subsequent saves to avoid copying old conversations;
+- ignores empty sessions and reports file-writing errors.
+
+Pydantic models in `src/ipsolver/l4_memory/models.py` validate records and transcripts with strict field types and reject unexpected fields. Records contain `title`, `data` (the Python `fact` field), `created_at`, and an optional `session_id` identifying conversations. Saves use a temporary file and atomic replacement; invalid files raise validation errors without being modified. No legacy-format conversion is performed.
+
+Memory is stored in `data/memory.json`, relative to the working directory. In Docker, this resolves to `/data/data/memory.json` in the persistent `harness-data` volume.
+
+Title generation uses [sumy](https://miso-belica.github.io/sumy/), which uses [NLTK](https://www.nltk.org/index.html) for tokenisation and applies a summarization algorithm. Currently the pre-built Lex Rank algorithm is being used as it is appropriate for relatively short, prompt-like text.
+See [this link](https://www.geeksforgeeks.org/nlp/mastering-text-summarization-with-sumy-a-python-library-overview/) for example implementations.
+
+The character limit is not a token limit. Semantic search, summarization, tool-call replay, and periodic checkpoints are not implemented; forced termination can lose the current session.
+
+Run the memory tests:
+
+```bash
+uv run pytest tests/test_conversation_memory.py tests/test_memory.py tests/test_memory_models.py -v
+```
+
+---
+
+## Tech-stack and Notes
 
 - [uv package manager](https://docs.astral.sh/uv/)
-    * **ALL CLI COMMANDS REQUIRE `uv` TO `run` THEM**
+* **ALL CLI COMMANDS REQUIRE `uv` TO `run` THEM**
 
 ```bash
 uv sync # install all dependencies
@@ -167,7 +277,8 @@ uv sync # install all dependencies
 ruff check   # Lint all files in the current directory.
 ruff format  # Format all files in the current directory.
 ```
-- Activating pre-commit hooks is available (run once on setup)
+
+Activating pre-commit hooks is available (run once on setup)
 
 ```bash
 uv sync
@@ -182,6 +293,11 @@ Any commit fails if the pre-commit hooks fail.
 pre-commit run --all-files
 ```
 
+Pre-download NLTK in your local environment
+```bash
+uv run python -c "import nltk; nltk.download('punkt'); nltk.download('punkt_tab')"
+```
+
 ## Quick Setup
 
 ### Docker
@@ -192,14 +308,14 @@ curl http://localhost:{LOCALPORT}/api/tags # verify locally if Ollama is working
 
 uv run pytest -v # tests
 
-uv run scripts/runner.sh # run main loop
+uv run bash ./runner.sh # run main loop
 
 docker compose down # stop environment
 ```
 
 # CI
 
-Github Actions is setup to run **.ci-pre-commit.yml** , which (presently) runs the exact same pre-commit hooks set up in **.pre-commit-config.yaml**. As these hooks can be manually bypassed, this serves as a way to enforce these same rules on the main branch, garanteeing its code quality. It also makes the development process more transparent.
+Github Actions is setup to run **.ci-pre-commit.yml** , which (presently) runs the exact same pre-commit hooks set up in **.pre-commit-config.yaml**. As these hooks can be manually bypassed, this serves as a way to enforce these same rules on the main branch, guaranteeing its code quality. It also makes the development process more transparent.
 
 # Original task / Enunciado (PT):
 

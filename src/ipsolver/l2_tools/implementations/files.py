@@ -1,15 +1,13 @@
-import os
-import signal
-import subprocess
+"""Tools for reading and writing files within the workspace."""
+
 from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field
 
-from ..defaults import WORKSPACE_PATH
-from .registry import ToolRegistry
+from ipsolver.defaults import WORKSPACE_PATH
 
-registry = ToolRegistry()
+from ._registry import registry
 
 
 def _resolve_safe_path(requested_path: str) -> Path:
@@ -79,43 +77,6 @@ def write_file(
     file_path.parent.mkdir(parents=True, exist_ok=True)
     file_path.write_text(content, encoding="utf-8")
     return f"Success: File '{path}' written successfully."
-
-
-@registry.register
-def run_command(
-    command: Annotated[str, Field(description="The shell command to execute.")],
-    timeout: Annotated[
-        int, Field(description="The maximum time in seconds to wait. Default is 60.")
-    ] = 60,
-) -> str:
-    """Runs a shell command inside the workspace and returns the output and its exit code."""
-    if not command.strip():
-        raise ValueError("Empty command provided.")
-
-    if timeout > 600:
-        print("Timeout is too large! Setting it to 600 seconds.")
-        timeout = 600
-    elif timeout <= 0:
-        print("Timeout is too small! Setting it to 60 seconds.")
-        timeout = 60
-
-    proc = subprocess.Popen(
-        ["bash", "-c", command],
-        cwd=WORKSPACE_PATH,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-        start_new_session=True,
-    )
-
-    try:
-        output, _ = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        os.killpg(proc.pid, signal.SIGKILL)
-        proc.communicate()
-        raise TimeoutError(f"Command '{command}' timed out after {timeout} seconds.")
-    return f"Exit Code: {proc.returncode}\nOutput:\n{output}"
 
 
 @registry.register

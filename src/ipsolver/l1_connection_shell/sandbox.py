@@ -29,7 +29,7 @@ def await_connections():
     # Make sure this method runs on the container's main thread, as signal handling is only allowed in the main thread.
     port = SANDBOX_PORT
 
-    server = ThreadingHTTPServer(("0.0.0.0", int(port)), _Handler)  # type: ignore
+    server = ThreadingHTTPServer(("0.0.0.0", int(port)), _Handler)
 
     def shutdown_handler(_signum: int, _frame: FrameType | None) -> None:
         threading.Thread(target=server.shutdown).start()
@@ -98,11 +98,11 @@ def _parse(raw: bytes) -> tuple[str, dict[str, object]]:
     request = json.loads(raw)
     if not isinstance(request, dict):
         raise TypeError("bad request")
-    name = request.get("name")  # type: ignore
-    args = request.get("arguments", {})  # type: ignore
+    name = request.get("name")
+    args = request.get("arguments", {})
     if not isinstance(name, str) or not isinstance(args, dict):
         raise TypeError("bad request")
-    return name, args  # type: ignore
+    return name, args
 
 
 def _fail(name: str, json_type: str, value: object) -> ToolExecutionError:
