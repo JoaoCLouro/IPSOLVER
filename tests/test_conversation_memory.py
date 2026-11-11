@@ -181,7 +181,7 @@ def test_title_generation_preserves_model_and_prompt(empty_store: MemoryStore):
     empty_store.remember("Existing title", "Some fact")
 
     prompt = "  This is a short conversation prompt.  "
-    assert (
-        _get_conversation_title(prompt, empty_store)
-        == "This is a short conversation prompt."
-    )
+    generated_title = _get_conversation_title(prompt, empty_store)
+
+    assert generated_title.startswith("This is a short conversation prompt.")
+    assert generated_title.split("_")[-1].isdigit()

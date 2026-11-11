@@ -36,8 +36,10 @@ class AgentLoop:
         client: Provider,
         sandbox: SandBox,
         registry: ToolRegistry,
-        default_prompt: str = "You are a helpful assistant. Use tools when they help answer the question. "
-        "After evaluating tools, output a final conversational response to the user. "
+        default_prompt: str = "You are a helpful assistant. You have access to several tools. "
+        "Use them if they're needed."
+        "If you used tools, explain what you did after."
+        "If no tools were used, answer the query with your own knowledge only."
         "Respond in a human and clear manner. If you are unsure, say 'I don't know'.",
         max_iterations: int = 5,
         max_tokens: int = 8192,
@@ -198,6 +200,7 @@ class AgentLoop:
 
         return messages
 
+    # METHOD CURRENTLY NOT BEING USED! SEE ABOVE _process_agent_turn
     @staticmethod
     def _validate_response_schema(content: str | None) -> tuple[bool, str]:
         """
