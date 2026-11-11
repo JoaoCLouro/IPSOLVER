@@ -36,7 +36,9 @@ class AgentLoop:
         client: Provider,
         sandbox: SandBox,
         registry: ToolRegistry,
-        default_prompt: str = "You are a helpful assistant. Use tools when they help answer the question. After evaluating tools and closing your </think> tag, you MUST always output a final conversational response to the user. Respond in a human and clear manner. If you are unsure about the answer, you should say 'I don't know'.",
+        default_prompt: str = "You are a helpful assistant. Use tools when they help answer the question. "
+        "After evaluating tools, output a final conversational response to the user. "
+        "Respond in a human and clear manner. If you are unsure, say 'I don't know'.",
         max_iterations: int = 5,
         max_tokens: int = 8192,
     ):
@@ -83,9 +85,7 @@ class AgentLoop:
                     role=MessageRole.SYSTEM,
                     content=f"Error occurred while querying the client: {e}",
                 )
-            messages.append(
-                response
-            )  # appending response directly messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
+            messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
 
             action = self._process_agent_turn(response)
 
@@ -97,7 +97,7 @@ class AgentLoop:
                 # If the schema validation fails, we can log the issue and continue
                 messages.append(
                     Message(
-                        role=MessageRole.USER,  # MODEL READS THIS AS A CORRECTION FROM ENVIRONMENT NOW
+                        role=MessageRole.SYSTEM,
                         content=f"Schema validation failed due to {action.split('RETRY_SCHEMA: ')[-1]}",
                     )
                 )
@@ -120,7 +120,9 @@ class AgentLoop:
         """
         Processes the agent's response and determines the next action.
         """
-        finish_reason = getattr(response, "finish_reason", None)
+        finish_reason = (
+            getattr(response, "finish_reason", None) or "stop"
+        )  # stop if empty
 
         # FINISH REASON
         print(f"[DEBUG] finish_reason received: {finish_reason}")
