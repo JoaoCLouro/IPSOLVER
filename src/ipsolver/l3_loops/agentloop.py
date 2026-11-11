@@ -136,6 +136,10 @@ class AgentLoop:
         if getattr(response, "tool_calls", None):
             return "EXECUTE_TOOL"
 
+        # VALIDATE THE SCHEMA AGAIN AFTER FIXES !!!!
+
+        # _______________
+
         # If there are no tool calls and no length limit error,
         # the model is just talking to the user. We should exit the loop!
         # THIS IS A FIX FOR THE CONTINUOUS LOOPS
