@@ -81,7 +81,6 @@ def test_registry_write_file_execution_success(
 def test_registry_read_file_execution_success(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Patch the namespace where the tools actually live
     monkeypatch.setattr(
         "ipsolver.l2_tools.implementations.files.WORKSPACE_PATH", tmp_path
     )
@@ -128,3 +127,41 @@ def test_registry_run_command_execution_success(tmp_path, monkeypatch):
 
     assert "Exit Code: 0" in result
     assert "command works" in result
+
+
+def test_registry_explore_path_execution_success(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ipsolver.l2_tools.implementations.files.WORKSPACE_PATH", tmp_path
+    )
+
+    sub_dir = tmp_path / "subdir"
+    sub_dir.mkdir()
+    (sub_dir / "nested_file.txt").write_text("hello")
+    (tmp_path / "top_file.txt").write_text("world")
+
+    result = registry.execute(
+        "explore_path", {"path": ".", "max_depth": 2}
+    ).unwrap_else(lambda: "Exploration failed")
+
+    assert "[DIR] subdir" in result
+    assert "[FILE] top_file.txt" in result
+    assert "[FILE] nested_file.txt" in result
+
+
+def test_registry_explore_path_max_depth_truncation(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "ipsolver.l2_tools.implementations.files.WORKSPACE_PATH", tmp_path
+    )
+
+    nested = tmp_path / "dir1" / "dir2"
+    nested.mkdir(parents=True)
+
+    result = registry.execute(
+        "explore_path", {"path": ".", "max_depth": 1}
+    ).unwrap_else(lambda: "Exploration failed")
+
+    assert "(max depth)" in result

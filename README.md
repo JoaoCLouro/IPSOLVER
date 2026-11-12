@@ -79,6 +79,15 @@ opting to use it for strict schema validation. Critical architectural parts of t
 dependency-free, directly answering to the assignment.
 
 ## Existing containers
+## Architectural Decisions
+
+The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation.  Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
+
+## Architectural Decisions
+
+The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation.  Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
+
+## **Existing containers**
 
 In the current stage of this project there are 3 main containers:
 
