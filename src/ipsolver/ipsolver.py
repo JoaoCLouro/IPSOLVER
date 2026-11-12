@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 from ipsolver.l1_connection_shell import provider
-from ipsolver.l1_connection_shell.provider import Provider, SandBox
+from ipsolver.l1_connection_shell.provider import Provider, ProviderType, SandBox
 from ipsolver.l1_connection_shell.sandbox import await_connections
 from ipsolver.l2_tools.implementations import registry
 from ipsolver.l3_loops import repl
@@ -68,8 +68,14 @@ def run_harness(settings: Path) -> None:
 
     load_envvars(settings)
 
+    type = (
+        ProviderType.OLLAMA
+        if os.getenv("MODE", "local").lower() == "local"
+        else ProviderType.OPENROUTER
+    )
+
     agentloop = AgentLoop(
-        client=Provider(model=os.getenv("OLLAMA_MODEL", "qwen3:4b")),
+        client=Provider(type, model=os.getenv("OLLAMA_MODEL", "qwen3:4b")),
         sandbox=SandBox(),
         registry=registry,
         max_tokens=int(os.getenv("MAX_TOKENS", str(8192))) or 8192,
