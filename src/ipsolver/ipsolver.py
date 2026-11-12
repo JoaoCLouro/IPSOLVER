@@ -101,7 +101,7 @@ def _run_harness() -> None:
     )
 
     agentloop = AgentLoop(
-        client=Provider(type, model=os.getenv("OLLAMA_MODEL", "qwen3:4b")),
+        client=Provider(type, type, model=os.getenv("OLLAMA_MODEL", "qwen3:4b")),
         sandbox=SandBox(),
         registry=registry,
     )
