@@ -66,7 +66,7 @@ class AgentLoop:
         messages.append(Message(role=MessageRole.USER, content=user_input))
         schemas = self.registry.get_schemas()
 
-        for iteration in range(self.max_iterations):
+        for _ in range(self.max_iterations):
             try:
                 response = self.client.query(messages, schemas).unwrap_or_else(
                     # Retry query once if the first attempt fails
@@ -90,11 +90,15 @@ class AgentLoop:
             messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
 
             action = self._process_agent_turn(response)
+            print("[DEBUG]: action processing finished")
 
             if action == "EXECUTE_TOOL":
+                print("[DEBUG]: tool execution requested")
                 messages = self._execute_tools(
                     response, self.registry, self.sandbox, messages
                 )
+                print("[DEBUG]: tool execution completed")
+
             elif "RETRY_SCHEMA" in action:
                 # If the schema validation fails, we can log the issue and continue
                 messages.append(
@@ -104,6 +108,7 @@ class AgentLoop:
                     )
                 )
             elif action == "EXIT_LOOP":
+                print("[DEBUG] loop exit triggered triggered")
                 break
 
             # Return the final response after processing
@@ -121,6 +126,9 @@ class AgentLoop:
     def _process_agent_turn(response: Message) -> str:
         """
         Processes the agent's response and determines the next action.
+
+        Raises:
+            ContextLimitExceededError: IF the response was too large for the token limit
         """
         finish_reason = (
             getattr(response, "finish_reason", None) or "stop"
@@ -136,6 +144,7 @@ class AgentLoop:
 
         # EXECUTE REQUESTED TOOL
         if getattr(response, "tool_calls", None):
+            print("[DEBUG]: tool call trigger sent")
             return "EXECUTE_TOOL"
 
         # VALIDATE THE SCHEMA AGAIN AFTER FIXES !!!!
@@ -145,6 +154,7 @@ class AgentLoop:
         # If there are no tool calls and no length limit error,
         # the model is just talking to the user. We should exit the loop!
         # THIS IS A FIX FOR THE CONTINUOUS LOOPS
+        print("[DEBUG]: loop exit trigger sent")
         return "EXIT_LOOP"
 
     @staticmethod
