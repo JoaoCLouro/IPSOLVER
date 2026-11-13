@@ -68,6 +68,7 @@ class AgentLoop:
 
         for _ in range(self.max_iterations):
             try:
+                print("[DEBUG]: querying the client with messages and schemas")
                 response = self.client.query(messages, schemas).unwrap_or_else(
                     # Retry query once if the first attempt fails
                     lambda _, messages=messages: self.client.query(  # type: ignore[misc]
@@ -82,6 +83,9 @@ class AgentLoop:
                     )
                 )
 
+                print("[DEBUG]: client query completed successfully")
+
+            # Uncessessary to catch QueryError here since unwrap_or_else handles it, but keeping for clarity
             except QueryError as e:
                 return Message(
                     role=MessageRole.SYSTEM,
