@@ -4,7 +4,6 @@ This is a project for the Software Engineering Methods (Práticas de Engenharia 
 
 ---
 
-<<<<<<< HEAD
 ## **Installation**
 
 ## Installing from GitHub
@@ -64,6 +63,7 @@ Available args for the this files execution are the following:
 * `./runner.sh log`: Outputs a report on the containers usage (similar to docker logs)
 * `./runner.sh down`: Stops the containers keeping their volumes and the models pulled to Ollama (if the case)
 * `./runner.sh build`: Simply build all containers without serving the application
+* `docker volume rm ipsolver_ollama`: Delete the ollama volute in case of a corrupted run
 
 While in the loop you can prompt the Interface to get an answer back, you can also enter `exit` or `quit` to leave the application caching your session into memory.
 
@@ -80,13 +80,6 @@ opting to use it for strict schema validation. Critical architectural parts of t
 dependency-free, directly answering to the assignment.
 
 ## Existing containers
-=======
-## Architectural Decisions
-
-The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation.  Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
-
-## **Existing containers**
->>>>>>> ad48bb9 (docs: updated read me with pydantic usage info)
 
 In the current stage of this project there are 3 main containers:
 
@@ -95,10 +88,6 @@ In the current stage of this project there are 3 main containers:
 * **`SandBox`**: The working environment for the harness to test and execute commands;
 
 The following sections explain each container a bit deeper.
-
-
-
----
 
 ### Harness
 

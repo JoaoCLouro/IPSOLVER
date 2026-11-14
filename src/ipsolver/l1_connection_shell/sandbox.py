@@ -8,6 +8,7 @@ from types import FrameType
 from typing import Any
 
 from ipsolver.defaults import SANDBOX_LOCAL_URL, TYPE_MAP
+from ipsolver.l2_tools.implementations._registry import registry
 from ipsolver.l2_tools.registry import ToolExecutionError, ToolRegistry
 
 SANDBOX_PORT = SANDBOX_LOCAL_URL.split(":")[-1]  # Extract the port from the URL
@@ -20,7 +21,7 @@ PY_TYPE: dict[str, type] = {v: k for k, v in TYPE_MAP.items()}
 # ==============================
 
 
-def await_connections():
+def await_connections() -> None:
     """
     Serves the sandbox container awaiting for connections from the harness.
     Service will be terminated when the container receives a SIGTERM signal.
@@ -230,8 +231,9 @@ class _Handler(BaseHTTPRequestHandler):
         request: Any,
         client_address: Any,
         server: ThreadingHTTPServer,
+        registry: ToolRegistry = registry,
     ) -> None:
-        self.tools = ToolRegistry()
+        self.tools = registry
         # Pass all three positional arguments to the parent constructor
         super().__init__(request, client_address, server)
 
