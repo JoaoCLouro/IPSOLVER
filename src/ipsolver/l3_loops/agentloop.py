@@ -1,25 +1,16 @@
-import json
 import os
-
-from pydantic import BaseModel, ValidationError
+from enum import Enum
 
 from ipsolver.l1_connection_shell.provider import (
     Message,
     MessageRole,
     Provider,
-    QueryError,
     SandBox,
 )
 from ipsolver.l2_tools.registry import ToolRegistry
 
+# Not being used
 CHAT_ENDPOINT = os.getenv("OLLAMA_CHAT_ENDPOINT", "/api/chat")
-
-
-class AnalysisResponse(BaseModel):
-    summary: str
-    confidence_score: float
-    tags: list[str]
-    is_actionable: bool
 
 
 class ContextLimitExceededError(Exception):
@@ -28,6 +19,12 @@ class ContextLimitExceededError(Exception):
     def __init__(self, message: str):
         super().__init__(message)
         self.message = message
+
+
+class AgentDecision(str, Enum):
+    EXECUTE_TOOL = "EXECUTE_TOOL"
+    EXIT_LOOP = "EXIT_LOOP"
+    CONTINUE_LOOP = "CONTINUE_LOOP"
 
 
 class AgentLoop:
@@ -68,53 +65,38 @@ class AgentLoop:
         schemas = self.registry.get_schemas()
 
         for _ in range(self.max_iterations):
-            try:
-                print("[DEBUG]: querying the client with messages and schemas")
-                response = self.client.query(messages, schemas).unwrap_or_else(
-                    # Retry query once if the first attempt fails
-                    lambda _, messages=messages: self.client.query(  # type: ignore[misc]
-                        messages,
-                        schemas,
-                    ).unwrap_or_else(
-                        # If the second attempt also fails, return an error message
-                        lambda _: Message(
-                            role=MessageRole.SYSTEM,
-                            content="Error: Unable to generate a response after retrying.",
-                        )
+            print("[DEBUG]: querying the client with messages and schemas")
+            response = self.client.query(messages, schemas).unwrap_or_else(
+                # Retry query once if the first attempt fails
+                lambda _, messages=messages: self.client.query(  # type: ignore[misc]
+                    messages,
+                    schemas,
+                ).unwrap_or_else(
+                    # If the second attempt also fails, return an error message
+                    lambda _: Message(
+                        role=MessageRole.SYSTEM,
+                        content="Error: Unable to generate a response after retrying.",
                     )
                 )
-
-                print("[DEBUG]: client query completed successfully")
-
-            # Uncessessary to catch QueryError here since unwrap_or_else handles it, but keeping for clarity
-            except QueryError as e:
-                return Message(
-                    role=MessageRole.SYSTEM,
-                    content=f"Error occurred while querying the client: {e}",
-                )
+            )
+            print("[DEBUG]: client query completed successfully")
             messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
 
-            action = self._process_agent_turn(response)
-            print("[DEBUG]: action processing finished")
-
-            if action == "EXECUTE_TOOL":
-                print("[DEBUG]: tool execution requested")
-                messages = self._execute_tools(
-                    response, self.registry, self.sandbox, messages
-                )
-                print("[DEBUG]: tool execution completed")
-
-            elif "RETRY_SCHEMA" in action:
-                # If the schema validation fails, we can log the issue and continue
-                messages.append(
-                    Message(
-                        role=MessageRole.SYSTEM,
-                        content=f"Schema validation failed due to {action.split('RETRY_SCHEMA: ')[-1]}",
+            match AgentLoop._process_agent_turn(response):
+                case AgentDecision.EXECUTE_TOOL:
+                    print("[DEBUG]: tool execution requested")
+                    messages = self._execute_tools(
+                        response, self.registry, self.sandbox, messages
                     )
-                )
-            elif action == "EXIT_LOOP":
-                print("[DEBUG] loop exit triggered triggered")
-                break
+                    print("[DEBUG]: tool execution completed")
+
+                case AgentDecision.EXIT_LOOP:
+                    print("[DEBUG] loop exit triggered triggered")
+                    break
+
+                case AgentDecision.CONTINUE_LOOP:
+                    print("[DEBUG]: continuing to next iteration of the loop")
+                    continue
 
             # Return the final response after processing
         return (
@@ -127,32 +109,23 @@ class AgentLoop:
         )
 
     @staticmethod
-    def _process_agent_turn(response: Message) -> str:
+    def _process_agent_turn(response: Message) -> AgentDecision:
         """
         Processes the agent's response and determines the next action.
 
         Raises:
             ContextLimitExceededError: IF the response was too large for the token limit
         """
-        # Validates the response schema and returns a message if it fails
-        validation_result, validation_message = AgentLoop._validate_response_schema(
-            response.content
-        )
-        if not validation_result:
-            print(
-                f"[DEBUG]: schema validation failed with message: {validation_message}"
-            )
-            return f"RETRY_SCHEMA: {validation_message}"
 
         if getattr(response, "tool_calls", None):
             print("[DEBUG]: tool call trigger sent")
-            return "EXECUTE_TOOL"
+            return AgentDecision.EXECUTE_TOOL
 
         # Check for finish_reason in the response to determine if the loop should exit
         match getattr(response, "finish_reason", None):
             case "stop" | "load":
                 print("[DEBUG]: loop exit trigger sent")
-                return "EXIT_LOOP"
+                return AgentDecision.EXIT_LOOP
             case "length":
                 raise ContextLimitExceededError(
                     "The response exceeded the maximum token limit."
@@ -160,7 +133,7 @@ class AgentLoop:
             case _:
                 # Not used in the current implementation, but could be useful for future extensions
                 print("[DEBUG]: invalid finish_reason sent")
-                return "CONTINUE_LOOP: Invalid finish_reason sent."
+                return AgentDecision.CONTINUE_LOOP
 
     @staticmethod
     def _execute_tools(
@@ -214,25 +187,3 @@ class AgentLoop:
                 )
 
         return messages
-
-    @staticmethod
-    def _validate_response_schema(content: str | None) -> tuple[bool, str]:
-        """
-        Validates the schema of the agent's response content.
-
-        Args:
-            content (str | None): The content of the agent's response.
-
-        Returns:
-            bool: True if the schema is valid, False otherwise.
-        """
-        try:
-            response = json.loads(content) if content else {}
-            AnalysisResponse(**response)
-            return True, "Schema validation successful."
-
-        except json.JSONDecodeError:
-            return False, "Invalid JSON format in the response content."
-
-        except ValidationError:
-            return False, "Response content does not match the expected schema."
