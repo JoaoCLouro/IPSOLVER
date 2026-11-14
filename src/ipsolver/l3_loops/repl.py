@@ -16,7 +16,9 @@ SUPPORTED_COMMANDS: list[str] = []
 def run_repl(agent_loop: AgentLoop):
     store = MemoryStore("data/memory.json")
     session_id = uuid4().hex
-    history: list[Message] = []
+    history: list[Message] = [
+        Message(role=MessageRole.SYSTEM, content=agent_loop.default_prompt)
+    ]
     memory_context = load_conversation_context(store)
     if memory_context:
         # Supply saved text as "historical reference"

@@ -72,7 +72,6 @@ def run_harness(settings: Path) -> None:
         client=Provider(model=os.getenv("OLLAMA_MODEL", "qwen3:1.7b")),
         sandbox=SandBox(),
         registry=registry,
-        max_tokens=int(os.getenv("MAX_TOKENS", str(8192))) or 8192,
     )
     repl.run_repl(agentloop)
 

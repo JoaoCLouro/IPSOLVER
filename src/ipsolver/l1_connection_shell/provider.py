@@ -237,9 +237,7 @@ class QueryResult:
         """
         if self.err is None:
             return self
-        new_error = func(self.err)
-        assert new_error is not None
-        return QueryResult("", new_error.error_code, new_error.reason)
+        return func(self.err)
 
 
 class Provider:

@@ -1,7 +1,6 @@
+import json
 import os
 from enum import Enum
-
-from pydantic import json
 
 from ipsolver.l1_connection_shell.provider import (
     Message,
@@ -43,14 +42,12 @@ class AgentLoop:
         "If you used tools, explain what you did after."
         "If no tools were used, answer the query with your own knowledge only."
         "Respond in a human and clear manner. If you are unsure, say 'I don't know'.",
-        max_iterations: int = 5,
-        max_tokens: int = 8192,
     ):
         self.client = client
         self.sandbox = sandbox
         self.registry = registry
         self.default_prompt = default_prompt
-        self.max_tokens = max_tokens
+        # NOTE: Default prompt is integrated into the REPL history as a system message at the start of each session.
 
     def run(self, user_input: str, history: list[Message]) -> Message:
         """

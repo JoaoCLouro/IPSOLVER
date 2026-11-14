@@ -146,8 +146,9 @@ def test_repl_loads_context_without_saving_it_again(
     agent = Mock()
 
     def respond(line: str, history: list[Message]) -> Message:
-        assert history[0].role == MessageRole.SYSTEM
-        assert "My name is André" in history[0].content
+        # history[0] is always a default system message, so the first user message is at index 1
+        assert history[1].role == MessageRole.SYSTEM
+        assert "My name is André" in history[1].content
         return Message(MessageRole.HARNESS, "André")
 
     agent.run.side_effect = respond
