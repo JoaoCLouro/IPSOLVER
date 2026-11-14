@@ -586,4 +586,8 @@ class SandBox:
 
         host, port = SANDBOX_LOCAL_URL.replace("http://", "", 1).split(":", 1)
         h = HTTPClient.HTTPConnection(host, int(port))
+        if not h:
+            raise ConnectionError(
+                f"Failed to establish connection to sandbox server at {SANDBOX_LOCAL_URL}"
+            )
         return h

@@ -230,9 +230,8 @@ class _Handler(BaseHTTPRequestHandler):
         request: Any,
         client_address: Any,
         server: ThreadingHTTPServer,
-        tools: ToolRegistry | None = None,
     ) -> None:
-        self.tools = tools if tools is not None else ToolRegistry()
+        self.tools = ToolRegistry()
         # Pass all three positional arguments to the parent constructor
         super().__init__(request, client_address, server)
 

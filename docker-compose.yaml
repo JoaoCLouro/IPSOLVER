@@ -34,7 +34,7 @@ services:
     container_name: model-puller
     image: docker.io/ollama/ollama:0.40.6
     # Requires a .env file with OLLAMA_MODEL as a field else pulls the default
-    command: pull ${OLLAMA_MODEL:-qwen2.5:3b}
+    command: pull ${OLLAMA_MODEL:-qwen3:1.7b}
     environment:
       - OLLAMA_HOST=http://ollama:11434
     depends_on:
@@ -58,6 +58,8 @@ services:
     tty: true
     environment:
       - IPSOLVER_CONFIG=/app/config.toml
+      - OLLAMA_LOCAL_URL=http://ollama:11434
+      - SANDBOX_LOCAL_URL=http://sandbox:8080
     depends_on:
       ollama:
         condition: service_healthy

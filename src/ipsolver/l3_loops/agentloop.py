@@ -134,11 +134,8 @@ class AgentLoop:
         Raises:
             ContextLimitExceededError: IF the response was too large for the token limit
         """
-        finish_reason = (
-            getattr(response, "finish_reason", None) or "stop"
-        )  # stop if empty
+        finish_reason = getattr(response, "finish_reason", None)
 
-        # FINISH REASON
         print(f"[DEBUG] finish_reason received: {finish_reason}")
 
         if finish_reason == "length":
