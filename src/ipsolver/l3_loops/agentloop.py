@@ -1,10 +1,13 @@
 import os
 from enum import Enum
 
+from pydantic import json
+
 from ipsolver.l1_connection_shell.provider import (
     Message,
     MessageRole,
     Provider,
+    QueryError,
     SandBox,
 )
 from ipsolver.l2_tools.registry import ToolRegistry
@@ -25,6 +28,7 @@ class AgentDecision(str, Enum):
     EXECUTE_TOOL = "EXECUTE_TOOL"
     EXIT_LOOP = "EXIT_LOOP"
     CONTINUE_LOOP = "CONTINUE_LOOP"
+    ERROR = "ERROR"
 
 
 class AgentLoop:
@@ -46,7 +50,6 @@ class AgentLoop:
         self.sandbox = sandbox
         self.registry = registry
         self.default_prompt = default_prompt
-        self.max_iterations = max_iterations
         self.max_tokens = max_tokens
 
     def run(self, user_input: str, history: list[Message]) -> Message:
@@ -64,19 +67,14 @@ class AgentLoop:
         messages.append(Message(role=MessageRole.USER, content=user_input))
         schemas = self.registry.get_schemas()
 
-        for _ in range(self.max_iterations):
+        while True:
             print("[DEBUG]: querying the client with messages and schemas")
             response = self.client.query(messages, schemas).unwrap_or_else(
-                # Retry query once if the first attempt fails
-                lambda _, messages=messages: self.client.query(  # type: ignore[misc]
-                    messages,
-                    schemas,
-                ).unwrap_or_else(
-                    # If the second attempt also fails, return an error message
-                    lambda _: Message(
-                        role=MessageRole.SYSTEM,
-                        content="Error: Unable to generate a response after retrying.",
-                    )
+                # If the second attempt also fails, return an error message
+                lambda _: Message(
+                    role=MessageRole.SYSTEM,
+                    content="Error: Unable to generate a response.",
+                    finish_reason="error",
                 )
             )
             print("[DEBUG]: client query completed successfully")
@@ -85,11 +83,14 @@ class AgentLoop:
             match AgentLoop._process_agent_turn(response):
                 case AgentDecision.EXECUTE_TOOL:
                     print("[DEBUG]: tool execution requested")
-                    messages = self._execute_tools(
+                    messages, tool_errors = self._execute_tools(
                         response, self.registry, self.sandbox, messages
                     )
                     print("[DEBUG]: tool execution completed")
 
+                    if tool_errors:
+                        messages.extend(tool_errors)
+                        continue
                 case AgentDecision.EXIT_LOOP:
                     print("[DEBUG] loop exit triggered triggered")
                     break
@@ -97,6 +98,17 @@ class AgentLoop:
                 case AgentDecision.CONTINUE_LOOP:
                     print("[DEBUG]: continuing to next iteration of the loop")
                     continue
+
+                case AgentDecision.ERROR:
+                    print("[DEBUG]: error encountered, exiting loop")
+                    messages.append(
+                        Message(
+                            role=MessageRole.SYSTEM,
+                            content="Error: An unexpected error occurred during processing.",
+                            finish_reason="error",
+                        )
+                    )
+                    break
 
             # Return the final response after processing
         return (
@@ -130,6 +142,8 @@ class AgentLoop:
                 raise ContextLimitExceededError(
                     "The response exceeded the maximum token limit."
                 )
+            case "error":
+                return AgentDecision.ERROR
             case _:
                 # Not used in the current implementation, but could be useful for future extensions
                 print("[DEBUG]: invalid finish_reason sent")
@@ -141,7 +155,7 @@ class AgentLoop:
         registry: ToolRegistry,
         sandbox: SandBox,
         messages: list[Message],
-    ) -> list[Message]:
+    ) -> tuple[list[Message], list[Message]]:
         """
         Executes the tools specified in the agent's response.
 
@@ -152,23 +166,31 @@ class AgentLoop:
             messages (list[Message]): The current conversation messages.
 
         Returns:
-            list[Message]: Updated list of messages after executing tools.
+            tuple[list[Message], list[Message]]: A tuple containing the updated list of messages after executing tools and the list of tool errors.
         """
+
+        tool_errors: list[Message] = []
+
         for tool_call in response.tool_calls:
             tool = registry.get(tool_call.name)
             if tool:
                 tool_req = Message(
                     role=MessageRole.HARNESS,
                     tool_name=tool_call.name,
-                    content=str(tool_call.arguments),
+                    content=json.dumps(tool_call.arguments),
                 )
-                # Execute the tool in the sandbox and get the result
-                result = sandbox.query(tool_req).unwrap_or_else(
-                    lambda _, name=tool_call.name: Message(  # type: ignore[misc]
+
+                def _format_err(
+                    err: QueryError, tool_name: str = tool_call.name
+                ) -> Message:
+                    return Message(
                         role=MessageRole.SYSTEM,
-                        content=f"Error: Unable to execute tool '{name}' in the sandbox.",
+                        content=f"Error: Unable to execute tool '{tool_name}' in the sandbox due to {err.reason}.",
                     )
-                )
+
+                # Execute the tool in the sandbox and get the result
+                result = sandbox.query(tool_req).map_err(_format_err)
+
                 # Append the result of the tool execution to the messages
                 messages.append(
                     Message(
@@ -178,6 +200,9 @@ class AgentLoop:
                     )
                 )
 
+                if result.content.startswith("Error:"):
+                    tool_errors.append(result)
+
             else:
                 messages.append(
                     Message(
@@ -186,4 +211,4 @@ class AgentLoop:
                     )
                 )
 
-        return messages
+        return messages, tool_errors if tool_errors else []

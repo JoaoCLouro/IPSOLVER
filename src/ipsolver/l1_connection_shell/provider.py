@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
+from typing import Any
 
 import httpx
 from ollama import ChatResponse, Client, ResponseError
@@ -224,7 +225,7 @@ class QueryResult:
         assert self.result is not None
         return self.result
 
-    def map_err(self, func: Callable[[QueryError], QueryError]) -> QueryResult:
+    def map_err(self, func: Callable[[QueryError], Any]) -> Any:
         """
         Applies a function to the error of the query if an error occurred.
 
@@ -232,7 +233,7 @@ class QueryResult:
             func (callable): A function to apply to the error.
 
         Returns:
-            QueryResult: A new QueryResult with the function applied to the error, or the original result.
+            Any: The result of applying the function to the error, or the QueryResult itself if no error occurred.
         """
         if self.err is None:
             return self
