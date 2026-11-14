@@ -5,14 +5,13 @@ import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import FrameType
-from typing import Any
+from typing import Any, cast
 
 from ipsolver.defaults import SANDBOX_LOCAL_URL, TYPE_MAP
 from ipsolver.l2_tools.implementations._registry import registry
 from ipsolver.l2_tools.registry import ToolExecutionError, ToolRegistry
 
 SANDBOX_PORT = SANDBOX_LOCAL_URL.split(":")[-1]  # Extract the port from the URL
-MAX_BODY = 100_000  # 100 KB
 _lock = threading.Lock()  # To ensure thread safety when executing actions
 PY_TYPE: dict[str, type] = {v: k for k, v in TYPE_MAP.items()}
 
@@ -96,14 +95,15 @@ def _parse(raw: bytes) -> tuple[str, dict[str, object]]:
     Raises:
         TypeError: If the request is malformed.
     """
-    request = json.loads(raw)
+    request: object = json.loads(raw)
     if not isinstance(request, dict):
         raise TypeError("bad request")
+    request = cast(dict[str, object], request)
     name = request.get("name")
     args = request.get("arguments", {})
     if not isinstance(name, str) or not isinstance(args, dict):
         raise TypeError("bad request")
-    return name, args
+    return name, cast(dict[str, object], args)
 
 
 def _fail(name: str, json_type: str, value: object) -> ToolExecutionError:
@@ -284,8 +284,6 @@ class _Handler(BaseHTTPRequestHandler):
 
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if length > MAX_BODY:
-                return self._reply(HTTPStatus.BAD_REQUEST, "Request body too large.")
             name, args = _parse(self.rfile.read(length))
         except ValueError:
             return self._reply(

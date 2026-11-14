@@ -2,7 +2,6 @@
 
 from ..registry import ToolRegistry
 
-# NOT REQUIRED: This registry is used to register tool implementations and their schemas.
-# It is shared across all tool implementation modules.
-# This behavior is not strictly necessary
+# REQUIRED: This registry is used to register tool implementations and their schemas.
+# It is shared across all tool implementation modules as a singleton instance, ensuring that all tools are registered in a single, centralized location.
 registry = ToolRegistry()

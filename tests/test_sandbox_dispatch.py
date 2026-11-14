@@ -5,7 +5,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from ipsolver.l1_connection_shell.sandbox import (
-    MAX_BODY,
     _Handler,  # type: ignore
     await_connections,
     dispatch,
@@ -209,17 +208,6 @@ def test_do_POST_not_found(mock_handler: MagicMock):
     mock_handler.path = "/invalid_path"
     mock_handler.do_POST()
     mock_handler._reply.assert_called_once_with(HTTPStatus.NOT_FOUND, "not found")
-
-
-def test_do_POST_body_too_large(mock_handler: MagicMock):
-    mock_handler.path = "/execute"
-    mock_handler.headers = {"Content-Length": str(MAX_BODY + 1)}
-
-    mock_handler.do_POST()
-
-    mock_handler._reply.assert_called_once_with(
-        HTTPStatus.BAD_REQUEST, "Request body too large."
-    )
 
 
 @patch("ipsolver.l1_connection_shell.sandbox._parse")

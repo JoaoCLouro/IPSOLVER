@@ -38,6 +38,7 @@ class AgentLoop:
         registry: ToolRegistry,
         default_prompt: str = "You are a helpful assistant. You have access to several tools. "
         "Use them if they're needed."
+        "If any message refers to a something you might not have available, such file system, tools might have access to such things, use the tools to get the information you need."
         "If you used tools, explain what you did after."
         "If no tools were used, answer the query with your own knowledge only."
         "Respond in a human and clear manner. If you are unsure, say 'I don't know'.",
@@ -125,7 +126,6 @@ class AgentLoop:
             )
         )
 
-    # NOT FORCING STRICT JSON HERE
     @staticmethod
     def _process_agent_turn(response: Message) -> str:
         """
@@ -134,29 +134,33 @@ class AgentLoop:
         Raises:
             ContextLimitExceededError: IF the response was too large for the token limit
         """
-        finish_reason = getattr(response, "finish_reason", None)
-
-        print(f"[DEBUG] finish_reason received: {finish_reason}")
-
-        if finish_reason == "length":
-            raise ContextLimitExceededError(
-                "The response exceeded the maximum token limit."
+        # Validates the response schema and returns a message if it fails
+        validation_result, validation_message = AgentLoop._validate_response_schema(
+            response.content
+        )
+        if not validation_result:
+            print(
+                f"[DEBUG]: schema validation failed with message: {validation_message}"
             )
+            return f"RETRY_SCHEMA: {validation_message}"
 
-        # EXECUTE REQUESTED TOOL
         if getattr(response, "tool_calls", None):
             print("[DEBUG]: tool call trigger sent")
             return "EXECUTE_TOOL"
 
-        # VALIDATE THE SCHEMA AGAIN AFTER FIXES !!!!
-
-        # _______________
-
-        # If there are no tool calls and no length limit error,
-        # the model is just talking to the user. We should exit the loop!
-        # THIS IS A FIX FOR THE CONTINUOUS LOOPS
-        print("[DEBUG]: loop exit trigger sent")
-        return "EXIT_LOOP"
+        # Check for finish_reason in the response to determine if the loop should exit
+        match getattr(response, "finish_reason", None):
+            case "stop" | "load":
+                print("[DEBUG]: loop exit trigger sent")
+                return "EXIT_LOOP"
+            case "length":
+                raise ContextLimitExceededError(
+                    "The response exceeded the maximum token limit."
+                )
+            case _:
+                # Not used in the current implementation, but could be useful for future extensions
+                print("[DEBUG]: invalid finish_reason sent")
+                return "CONTINUE_LOOP: Invalid finish_reason sent."
 
     @staticmethod
     def _execute_tools(
@@ -211,7 +215,6 @@ class AgentLoop:
 
         return messages
 
-    # METHOD CURRENTLY NOT BEING USED! SEE ABOVE _process_agent_turn
     @staticmethod
     def _validate_response_schema(content: str | None) -> tuple[bool, str]:
         """

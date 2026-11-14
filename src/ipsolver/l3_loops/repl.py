@@ -40,6 +40,7 @@ def run_repl(agent_loop: AgentLoop):
                 line = input(">>> ").strip()
                 # Handle input potentially
             except EOFError, KeyboardInterrupt:
+                print("\nBye!")
                 break
 
             if not line:
