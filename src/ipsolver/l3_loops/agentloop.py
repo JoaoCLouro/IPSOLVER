@@ -1,18 +1,120 @@
 import json
-import os
 from enum import Enum
+from typing import Any
 
 from ipsolver.l1_connection_shell.provider import (
     Message,
     MessageRole,
     Provider,
-    QueryError,
     SandBox,
 )
 from ipsolver.l2_tools.registry import ToolRegistry
 
-# Not being used
-CHAT_ENDPOINT = os.getenv("OLLAMA_CHAT_ENDPOINT", "/api/chat")
+_FILESYSTEM_TOOLS = frozenset(
+    {
+        "read_file",
+        "write_file",
+        "delete_file",
+        "create_file",
+        "create_directory",
+        "delete_directory",
+        "list_files_under_dir",
+        "list_directories_under_dir",
+        "file_system_under_dir",
+    }
+)
+_SHELL_TOOLS = frozenset({"run_command"})
+
+# Substring matches on the lowercased user input. A false positive only adds
+# tools, so these can be loose.
+_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "git": (
+        "git",
+        "commit",
+        "branch",
+        "merge",
+        "stash",
+        "push",
+        "pull",
+        "fetch",
+        "diff",
+        "blame",
+        "revert",
+        "rebase",
+        "checkout",
+        "repo",
+        "remote",
+        "conflict",
+        "staged",
+        "unstage",
+    ),
+    "filesystem": (
+        "file",
+        "folder",
+        "dir",
+        "path",
+        "workspace",
+        "read",
+        "write",
+        "create",
+        "delete",
+        "remove",
+        "list",
+        "content",
+        "save",
+        "open",
+    ),
+    "shell": (
+        "run",
+        "execute",
+        "command",
+        "shell",
+        "terminal",
+        "bash",
+        "script",
+        "install",
+        "build",
+        "test",
+        "python",
+        "npm",
+        "make",
+    ),
+}
+
+
+def _tool_group(name: str) -> str | None:
+    if name.startswith("git_"):
+        return "git"
+    if name in _FILESYSTEM_TOOLS:
+        return "filesystem"
+    if name in _SHELL_TOOLS:
+        return "shell"
+    return None  # unknown (e.g. newly added) tools are never filtered out
+
+
+def select_schemas(
+    schemas: list[dict[str, Any]], user_input: str
+) -> list[dict[str, Any]]:
+    """
+    Returns only the tool schemas relevant to the user's request, in their
+    original order. Order and content stay identical for the same input, so
+    the model's prompt prefix stays cacheable across loop iterations.
+
+    If no keyword matches, every tool is returned rather than guessing.
+    """
+    text = user_input.lower()
+    wanted = {
+        group
+        for group, words in _KEYWORDS.items()
+        if any(word in text for word in words)
+    }
+    if not wanted:
+        return schemas
+    return [
+        s
+        for s in schemas
+        if (group := _tool_group(s["function"]["name"])) is None or group in wanted
+    ]
 
 
 class ContextLimitExceededError(Exception):
@@ -39,15 +141,16 @@ class AgentLoop:
         default_prompt: str = "You are a helpful assistant. You have access to several tools. "
         "Use them if they're needed."
         "If any message refers to a something you might not have available, such file system, tools might have access to such things, use the tools to get the information you need."
-        "If you used tools, explain what you did after."
         "If no tools were used, answer the query with your own knowledge only."
         "Respond in a human and clear manner. If you are unsure, say 'I don't know'.",
+        max_iterations: int = 8,
     ):
         self.client = client
         self.sandbox = sandbox
         self.registry = registry
         self.default_prompt = default_prompt
         # NOTE: Default prompt is integrated into the REPL history as a system message at the start of each session.
+        self.max_iterations = max_iterations
 
     def run(self, user_input: str, history: list[Message]) -> Message:
         """
@@ -62,58 +165,42 @@ class AgentLoop:
         """
         messages = history.copy()
         messages.append(Message(role=MessageRole.USER, content=user_input))
-        schemas = self.registry.get_schemas()
+        schemas = select_schemas(self.registry.get_schemas(), user_input)
 
-        while True:
-            print("[DEBUG]: querying the client with messages and schemas")
+        for iteration in range(1, self.max_iterations + 1):
+            print(f"[DEBUG]: iteration {iteration}/{self.max_iterations}")
             response = self.client.query(messages, schemas).unwrap_or_else(
-                # If the second attempt also fails, return an error message
                 lambda _: Message(
                     role=MessageRole.SYSTEM,
                     content="Error: Unable to generate a response.",
                     finish_reason="error",
                 )
             )
-            print("[DEBUG]: client query completed successfully")
-            messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
+            messages.append(response)
 
-            match AgentLoop._process_agent_turn(response):
-                case AgentDecision.EXECUTE_TOOL:
-                    print("[DEBUG]: tool execution requested")
-                    messages, tool_errors = self._execute_tools(
-                        response, self.registry, self.sandbox, messages
-                    )
-                    print("[DEBUG]: tool execution completed")
+            try:
+                decision = AgentLoop._process_agent_turn(response)
+            except ContextLimitExceededError as e:
+                return Message(
+                    role=MessageRole.SYSTEM,
+                    content=f"Error: {e.message}",
+                    finish_reason="length",
+                )
 
-                    if tool_errors:
-                        messages.extend(tool_errors)
-                        continue
-                case AgentDecision.EXIT_LOOP:
-                    print("[DEBUG] loop exit triggered triggered")
-                    break
+            if decision == AgentDecision.EXECUTE_TOOL:
+                messages = self._execute_tools(
+                    response, self.registry, self.sandbox, messages
+                )
+            else:  # EXIT_LOOP or ERROR: the reply is the final message
+                return response
 
-                case AgentDecision.CONTINUE_LOOP:
-                    print("[DEBUG]: continuing to next iteration of the loop")
-                    continue
-
-                case AgentDecision.ERROR:
-                    print("[DEBUG]: error encountered, exiting loop")
-                    messages.append(
-                        Message(
-                            role=MessageRole.SYSTEM,
-                            content="Error: An unexpected error occurred during processing.",
-                            finish_reason="error",
-                        )
-                    )
-                    break
-
-            # Return the final response after processing
-        return (
-            messages[-1]
-            if messages
-            else Message(
-                role=MessageRole.HARNESS,
-                content="Command executed successfully, but no response was generated.",
+        # Out of iterations: ask once more without tools so the user gets a summary
+        print("[DEBUG]: iteration limit reached, requesting a final answer")
+        return self.client.query(messages, []).unwrap_or_else(
+            lambda _: Message(
+                role=MessageRole.SYSTEM,
+                content=f"Error: no final answer after {self.max_iterations} rounds.",
+                finish_reason="error",
             )
         )
 
@@ -126,12 +213,15 @@ class AgentLoop:
             ContextLimitExceededError: IF the response was too large for the token limit
         """
 
+        finis_reason = getattr(response, "finish_reason", None)
+        print(f"[DEBUG]: parsing {finis_reason}")
+
         if getattr(response, "tool_calls", None):
             print("[DEBUG]: tool call trigger sent")
             return AgentDecision.EXECUTE_TOOL
 
         # Check for finish_reason in the response to determine if the loop should exit
-        match getattr(response, "finish_reason", None):
+        match finis_reason:
             case "stop" | "load":
                 print("[DEBUG]: loop exit trigger sent")
                 return AgentDecision.EXIT_LOOP
@@ -144,7 +234,7 @@ class AgentLoop:
             case _:
                 # Not used in the current implementation, but could be useful for future extensions
                 print("[DEBUG]: invalid finish_reason sent")
-                return AgentDecision.CONTINUE_LOOP
+                return AgentDecision.EXIT_LOOP
 
     @staticmethod
     def _execute_tools(
@@ -152,60 +242,29 @@ class AgentLoop:
         registry: ToolRegistry,
         sandbox: SandBox,
         messages: list[Message],
-    ) -> tuple[list[Message], list[Message]]:
-        """
-        Executes the tools specified in the agent's response.
-
-        Args:
-            response (Message): The response from the agent containing tool calls.
-            registry (ToolRegistry): The registry containing available tools.
-            sandbox (SandBox): The sandbox environment to execute tools.
-            messages (list[Message]): The current conversation messages.
-
-        Returns:
-            tuple[list[Message], list[Message]]: A tuple containing the updated list of messages after executing tools and the list of tool errors.
-        """
-
-        tool_errors: list[Message] = []
-
+    ) -> list[Message]:
         for tool_call in response.tool_calls:
-            tool = registry.get(tool_call.name)
-            if tool:
+            if registry.get(tool_call.name) is None:
+                content = f"Error: Tool '{tool_call.name}' not found in the registry."
+            else:
                 tool_req = Message(
                     role=MessageRole.HARNESS,
                     tool_name=tool_call.name,
                     content=json.dumps(tool_call.arguments),
                 )
-
-                def _format_err(
-                    err: QueryError, tool_name: str = tool_call.name
-                ) -> Message:
-                    return Message(
-                        role=MessageRole.SYSTEM,
-                        content=f"Error: Unable to execute tool '{tool_name}' in the sandbox due to {err.reason}.",
+                content = (
+                    sandbox.query(tool_req)
+                    .unwrap_or_else(
+                        lambda err, name=tool_call.name: Message(  # type: ignore[misc]
+                            role=MessageRole.SYSTEM,
+                            content=f"Error: tool '{name}' failed ({err.error_code}): {err.reason}",
+                        )
                     )
-
-                # Execute the tool in the sandbox and get the result
-                result = sandbox.query(tool_req).map_err(_format_err)
-
-                # Append the result of the tool execution to the messages
-                messages.append(
-                    Message(
-                        role=MessageRole.HARNESS,
-                        content=result.content,
-                        tool_calls=(tool_call,),
-                    )
+                    .content
                 )
-
-                if result.content.startswith("Error:"):
-                    tool_errors.append(result)
-
-            else:
-                messages.append(
-                    Message(
-                        role=MessageRole.SYSTEM,
-                        content=f"Error: Tool '{tool_call.name}' not found in the registry.",
-                    )
+            messages.append(
+                Message(
+                    role=MessageRole.SANDBOX, content=content, tool_name=tool_call.name
                 )
-
-        return messages, tool_errors if tool_errors else []
+            )
+        return messages
