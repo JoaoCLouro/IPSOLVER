@@ -1,3 +1,4 @@
+import socket
 from datetime import datetime
 
 from textual import work
@@ -13,6 +14,9 @@ MOCK_HISTORY = [
     "Explain GBN vs. SR",
     "What's gerrymandering?",
 ]
+
+OLLAMA_HOST = ("localhost", 11434)
+SANDBOX_HOST = ("localhost", 8080)
 
 # CUSTOM THEMES
 DARK_THEME = Theme(
@@ -102,7 +106,7 @@ DARK_BLUE_THEME = Theme(
 THEME_SUBTITLES = {
     "ipsolver-dark": "Stark Neon",
     "ipsolver-light": "Daylight",
-    "ipsolver-darkblue": "Deep Blue",
+    "ipsolver-darkblue": "Nightlight",
     "ipsolver-meadow": "Sebille",
     "ipsolver-alien": "Alien Space",
     "ipsolver-redracing": "Racing Red",
@@ -126,17 +130,18 @@ class IPSolver(App):
     THEME_ORDER = (
         "ipsolver-dark",
         "ipsolver-light",
-        "ipsolver-christmas",
         "ipsolver-darkblue",
         "ipsolver-meadow",
         "ipsolver-alien",
         "ipsolver-redracing",
+        "ipsolver-christmas",
     )
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="custom_header"):
             yield Static("IPSolver", id="header_title")
             yield Static(f"— {THEME_SUBTITLES['ipsolver-dark']}", id="header_subtitle")
+            yield Static("", id="header_health")
             yield Static("", id="header_clock")
 
         with Horizontal():
@@ -171,6 +176,9 @@ class IPSolver(App):
         self._update_clock()
         self.set_interval(1, self._update_clock)
 
+        self.check_connections()
+        self.set_interval(10, self.check_connections)
+
         log = self.query_one(RichLog)
         c = self.current_theme
         log.write(
@@ -180,6 +188,27 @@ class IPSolver(App):
     def _update_clock(self) -> None:
         self.query_one("#header_clock", Static).update(
             datetime.now().strftime("%H:%M:%S")
+        )
+
+    @work(thread=True)
+    def check_connections(self) -> None:
+        ollama_ok = self._ping_port(*OLLAMA_HOST)
+        sandbox_ok = self._ping_port(*SANDBOX_HOST)
+        self.app.call_from_thread(self._render_health, ollama_ok, sandbox_ok)
+
+    @staticmethod
+    def _ping_port(host: str, port: int, timeout: float = 0.5) -> bool:
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    def _render_health(self, ollama_ok: bool, sandbox_ok: bool) -> None:
+        o_dot = "[bold green]●[/bold green]" if ollama_ok else "[bold red]●[/bold red]"
+        s_dot = "[bold green]●[/bold green]" if sandbox_ok else "[bold red]●[/bold red]"
+        self.query_one("#header_health", Static).update(
+            f"Health Status: {o_dot} Ollama  {s_dot} Sandbox"
         )
 
     def action_toggle_history(self) -> None:
@@ -194,6 +223,7 @@ class IPSolver(App):
         self.theme = self.THEME_ORDER[(current_idx + 1) % len(self.THEME_ORDER)]
         label = THEME_SUBTITLES.get(self.theme, self.theme)
         self.query_one("#header_subtitle", Static).update(f"— {label}")
+        self.check_connections()
 
     def action_stop_action(self) -> None:
         self.app.set_focus(None)

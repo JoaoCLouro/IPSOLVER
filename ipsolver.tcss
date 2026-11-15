@@ -135,3 +135,8 @@ FooterKey .footer-key--description {
     color: $background;
     pointer: pointer;
 }
+
+#header_health {
+    width: auto;
+    padding-right: 2;
+}
