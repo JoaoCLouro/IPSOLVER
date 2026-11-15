@@ -65,11 +65,17 @@ Available args for the this files execution are the following:
 * `./runner.sh build`: Simply build all containers without serving the application
 * `docker volume rm ipsolver_ollama`: Delete the ollama volute in case of a corrupted run
 
+`docker` or `compose` commands can be used have a better view of whats being build/done inside each container
+
 While in the loop you can prompt the Interface to get an answer back, you can also enter `exit` or `quit` to leave the application caching your session into memory.
 
-### Important
+### ENV VARs
 
-Currently for the program to be able to run **a `GEMINI_API_KEY` ENV_VAR is required to be set**. You can achieve this either with a `.env` file or adding this ENV_VAR to `./config/defaults.toml`.
+A `.env` file can be set to override some configurations in the background:
+
+* You can redefine both the sandbox and ollama url defining your own `SANDBOX_LOCAL_URL` and `OLLAMA_LOCAL_URL`.
+* You can also define the max `context` allowed defining your own `CONTEXT_LENGTH` as well as `token usage` per request with `MAX_TOKENS`.
+* To define the models you want to use with ollama you can set a `OLLAMA_MODEL` var if the model exists it will be downloaded and used
 
 ---
 
@@ -80,15 +86,6 @@ opting to use it for strict schema validation. Critical architectural parts of t
 dependency-free, directly answering to the assignment.
 
 ## Existing containers
-## Architectural Decisions
-
-The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation.  Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
-
-## Architectural Decisions
-
-The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation.  Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
-
-## **Existing containers**
 
 In the current stage of this project there are 3 main containers:
 

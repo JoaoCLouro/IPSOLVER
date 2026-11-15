@@ -23,9 +23,6 @@ FROM base AS app
 # Non-login user with a fixed id (1000 is often taken in Ubuntu-style images)
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin harness && mkdir -p /data && chown harness:harness /data
 COPY --from=build /opt/venv /opt/venv
-ARG CONFIG_FILE=config/defaults.toml
-COPY ${CONFIG_FILE} /app/config.toml
-ENV IPSOLVER_CONFIG=/app/config.toml
 USER harness
 WORKDIR /data
 ENTRYPOINT ["/opt/venv/bin/ipsolver"]
