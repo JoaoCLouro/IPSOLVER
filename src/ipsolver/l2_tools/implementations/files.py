@@ -272,7 +272,8 @@ def file_system_under_dir(
         else f"No files or directories found under '{dir_path}'."
     )
 
-@registry.register  
+
+@registry.register
 def explore_path(
     path: Annotated[
         str,
