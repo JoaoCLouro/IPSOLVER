@@ -3,6 +3,10 @@
 This is a project for the Software Engineering Methods (Práticas de Engenharia de Software) curricular unit.
 To quicky set it up in your local machine, refer to ###Quick Setup. All documentation including the structure of the project, architetural decisions, and other relevant notes are available below, as well as the original assignment.
 
+![Python](https://img.shields.io/badge/python-%233670A0.svg?style=for-the-badge&logo=python&logoColor=ffdd54)
+![uv](https://img.shields.io/badge/uv-%23DE5FE9.svg?style=for-the-badge&logo=uv&logoColor=white)
+![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)
+
 ---
 
 ## **Installation**
@@ -344,8 +348,6 @@ O caráter open-ended é intencional: permite explorar problemas, ferramentas e 
 
 ## Authors
 
-João Louro @JoaoCLouro
-
-André Silva @aliien15
-
-Margarida Grilo @SebilleK
+- João Louro ([@JoaoCLouro](https://github.com/JoaoCLouro))
+- André Silva ([@aliien15](https://github.com/aliien15))
+- Margarida Grilo ([@SebilleK](https://github.com/SebilleK))
