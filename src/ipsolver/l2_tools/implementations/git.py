@@ -244,6 +244,31 @@ def _validate_remote(remote: str) -> None:
 
 
 @registry.register
+def git_init() -> str:
+    """
+    Initialize a Git repository in the configured workspace.
+
+    Use main as the initial branch for a new repository. Reinitializing an
+    existing repository preserves its history and does not switch branches.
+    This does not create a commit, configure an author, or add a remote.
+
+    Returns:
+        Git's initialization or reinitialization message.
+
+    Raises:
+        RuntimeError: If Git cannot initialize the repository.
+        TimeoutError: If Git does not finish within 15 seconds.
+        OSError: If Git cannot be started or the workspace cannot be accessed.
+
+    Note:
+        The workspace directory must already exist. Git failures propagate
+        to the caller; HTTP(S) URL credentials are redacted.
+    """
+
+    return _run_git(["init", "-b", "main"])
+
+
+@registry.register
 def git_status() -> str:
     """
     Show the current branch and changed files in the workspace repository.
