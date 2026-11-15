@@ -39,6 +39,20 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+def test_git_init_creates_repository_with_main_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(git, "WORKSPACE_PATH", str(tmp_path))
+
+    result = git.git_init()
+
+    assert result
+    assert (tmp_path / ".git").is_dir()
+    assert run_git_at(tmp_path, "rev-parse", "--is-inside-work-tree") == "true"
+    assert run_git_at(tmp_path, "symbolic-ref", "--short", "HEAD") == "main"
+    assert run_git_at(tmp_path, "ls-files") == ""
+
+
 def test_git_diff_distinguishes_working_and_staged_changes(repository):
     assert "+working" in git.git_diff()
     assert "+staged" in git.git_diff(staged=True)
