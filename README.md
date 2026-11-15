@@ -1,12 +1,35 @@
 # **IPSOLVER**
 
-This is a project for the Software Engineering Methods (Práticas de Engenharia de Software) curricular unit
+This is a project for the Software Engineering Methods (Práticas de Engenharia de Software) curricular unit.
+To quicky set it up in your local machine, refer to [Quick Setup](#quick-setup). All documentation including the structure of the project, architetural decisions, and other relevant notes are available below, as well as the original assignment.
+
+![Python](https://img.shields.io/badge/python-%233670A0.svg?style=for-the-badge&logo=python&logoColor=ffdd54)
+![uv](https://img.shields.io/badge/uv-%23DE5FE9.svg?style=for-the-badge&logo=uv&logoColor=white)
+![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?style=for-the-badge&logo=docker&logoColor=white)
 
 ---
 
 ## **Installation**
 
-## Installing from GitHub
+### Quick Setup
+
+This is a reference for the quick setup of the project. See the below sections for details on each step.
+Please garantee you have docker installed in your machine.
+
+```bash
+git clone https://www.github.com/JoaoCLouro/IPSOLVER # clone this repo
+cd IPSOLVER
+uv sync # install all needed dependencies
+
+# -- create and activate venv (optional if you use the above command)
+uv run python3 -m venv ipsolver
+source ipsolver/bin/activate
+# --
+
+./runner.sh # handles the docker containers and starts the project
+```
+
+### Installing from GitHub
 
 You can install the project going directly to the this project [GITHUB PAGE](https://www.github.com/JoaoCLouro/IPSOLVER) and downloading the source code or by cloning the repo with:
 
@@ -14,9 +37,29 @@ You can install the project going directly to the this project [GITHUB PAGE](htt
 git clone https://www.github.com/JoaoCLouro/IPSOLVER
 ```
 
+### Dependency fetching
+
+You'll need to download and sync the required dependencies with the specified in the project.
+For the `uv` package manager (highly recommended due to its speed compared to other options) you can use:
+
+```bash
+# For runtime only dependencies
+uv sync --no-dev
+# For all dependencies
+uv sync
+```
+
+If you are using `pip` or any other package manager you might need to look at the projects `pyproject.toml` file and manually install all dependencies (another pro of using uv).
+
+You'll also need to download NLTK in your local environment:
+```bash
+uv run python -c "import nltk; nltk.download('punkt'); nltk.download('punkt_tab')"
+```
+See details about this in [Conversation Memory](#conversation-memory)
+
 ### Virtual Environment
 
-Now with the source code on your machine you still need a place where the code is run in isolation and specific dependency versions might be installed. For this effect activate the python virtual environment with:
+With the source code on your machine you still need a place where the code is run in isolation and specific dependency versions might be installed. For this effect activate the python virtual environment with:
 
 ```bash
 # For MacOS and Linux
@@ -31,30 +74,16 @@ C:\Users\Your_Name> ipsolver\Scripts\activate
 The current implementation also requires you to download `nltk` datasets for title generations:
 
 ```bash
-python -c "import nltk; nltk.download('punkt_tab')"
+uv run python -c "import nltk; nltk.download('punkt_tab')"
 ```
 
-### Dependency fetching
-
-Then you'd still need to download sync the required dependencies with the specified in the project.
-For the `uv` package manager (highly recommended due to its speed compare to other options) you can use:
-
-```bash
-# For runtime only dependencies
-uv sync --no-dev
-# For all dependencies
-uv sync
-```
-
-If you are using `pip` or any other package manager you might need to look at the projects `pyproject.toml` file and manually install all dependencies (another pro of using uv).
-
-## Installing through releases
+### Installing through releases
 
 You can also install the project using the `releases` tab on [GitHub](https://www.github.com/JoaoCLouro/IPSOLVER/releases)
 
 In this way you only need to download the release and all the dependencies come already pre-backed into it, so no more work needed!
 
-## Usage
+### Docker automation
 
 In this project, a `runner.sh` file is available and it automates the building of the docker files and calling of the project modes and containers as well as serving ollama and running the actual program.
 Available args for the this files execution are the following:
@@ -67,28 +96,13 @@ Available args for the this files execution are the following:
 
 While in the loop you can prompt the Interface to get an answer back, you can also enter `exit` or `quit` to leave the application caching your session into memory.
 
-### Important
-
-Currently for the program to be able to run **a `GEMINI_API_KEY` ENV_VAR is required to be set**. You can achieve this either with a `.env` file or adding this ENV_VAR to `./config/defaults.toml`.
-
 ---
 
-## Architectural Decisions
+## Architectural Decisions & Project Structure
 
-The project currently uses a "mixed approach" regarding the usage of pydantic as a library,
-opting to use it for strict schema validation. Critical architectural parts of the layers are kept
-dependency-free, directly answering to the assignment.
+- The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation. Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
 
-## Existing containers
-## Architectural Decisions
-
-The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation.  Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
-
-## Architectural Decisions
-
-The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation.  Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
-
-## **Existing containers**
+### Existing containers
 
 In the current stage of this project there are 3 main containers:
 
@@ -98,7 +112,7 @@ In the current stage of this project there are 3 main containers:
 
 The following sections explain each container a bit deeper.
 
-### Harness
+#### Harness
 
 Application container running the core services.
 Communicates with the [Sandbox](#sandbox) on port 8080.
@@ -113,7 +127,7 @@ Receives the following response by the LLM and decides what to do:
 
 ---
 
-### Ollama
+#### Ollama
 
 The LLM server.
 Answers to the requests sent by the [Harness](#harness) and returns a response Message (see [Messages](#messages) section)
@@ -127,7 +141,7 @@ Ollama API Docs:
 
 ---
 
-### Sandbox
+#### Sandbox
 
 An isolated runtime environment for the agent, separated from the host.
 Receives POST and GET requests to execute commands or return info about itself, respectively.
@@ -138,13 +152,13 @@ After an execution, the handler class returns a [Message](#messages) containing 
 
 ---
 
-## Messages
+### Messages
 
 The messaging format is preset between the [Harness](#harness) and the each LLM interface (see [Ollama](#ollama)), but the messaging standard between the harness and the [Sandbox](#sandbox) was set by the group.
 
 All `Messages` here described assume the usage of the message class with each key field values attributed to the respective attribute field on the constructor.
 
-### Harness -> Ollama
+#### Harness -> Ollama
 
 Messages between the Harness and the Ollama local server are standardized under this specific structure:
 
@@ -163,7 +177,7 @@ Messages between the Harness and the Ollama local server are standardized under 
 }
 ```
 
-### Ollama -> Harness
+#### Ollama -> Harness
 
 Messages between the Ollama local server and the Harness assume the standard [ChatResponse](https://github.com/ollama/ollama-python) structure and are then wrapped around a `query` method under the `Provider` class on the `provider.py` file for simpler handling of messaging/querying the LLM interface of choice.
 
@@ -184,7 +198,7 @@ Messages between the Harness and the Sandbox are not standardized outside of thi
 ```
 
 
-### Sandbox -> Harness
+#### Sandbox -> Harness
 
 This messaging structure followed the same approach and decision behind the previous section. AS it requires some more fields and was by nature a result of an operation that could fail, we decided that it should be send wrapped around one of our costume types: a `QueryResult` type that could be unwrapped using an `unwrap` method or an `unwrap_or_else` method in case the result is an `QueryError` type:
 
@@ -212,7 +226,7 @@ This messaging structure followed the same approach and decision behind the prev
 
 ---
 
-## Interaction Loops
+### Interaction Loops
 
 The main interaction is divided in two loops AN [REPL](#repl) (Read-Eval Print Loop) and an [Agent Loop](#agent-loop).
 The direct communication is managed through the repl and actual reasoning and LLM interaction is done on the agentloop.
@@ -220,20 +234,20 @@ Separating concerns this way enables to run multiple agentloops at the same time
 
 The following sections go a bit deeper on each of this loops responsibilities and implementation details.
 
-### REPL
+#### REPL
 
 Main loop used to bridge the human interaction with the LLM interface and agent loop.
 Standard REPL, uses the agent loop to interact with the LLM Provider passing it a formatted input from the user.
 Standard exit keywords such as `exit` or `quit` are available, or EOF or Ctrl+C, to end the session. It can also load saved conversation context at startup and saves the current session on exit into specific chat handlers.
 
-### Agent Loop
+#### Agent Loop
 
 Main way to interact with the harness, is the middle man between the sandbox and the LLM interface in use.
 It receives the formatted prompt from the user and loop over querying the LLM for a final output. When no more tool calls are required and the LLM signals a `finish reason` to `exit loop` retrieves the final message output to the repl.
 
 ---
 
-## Conversation Memory
+### Conversation Memory
 
 Conversation memory uses the JSON-backed `MemoryStore` through `src/ipsolver/l4_memory/conversation_memory.py`. The [REPL](#repl) manages persistence across sessions:
 
@@ -259,14 +273,23 @@ uv run pytest tests/test_conversation_memory.py tests/test_memory.py tests/test_
 
 ---
 
-## Tech-stack and Notes
+## Useful Commands & Extra Notes
 
+**Project package manager:**
 - [uv package manager](https://docs.astral.sh/uv/)
-* **ALL CLI COMMANDS REQUIRE `uv` TO `run` THEM**
+**ALL CLI COMMANDS REQUIRE `uv` TO `run` THEM**
 
 ```bash
 uv sync # install all dependencies
 ```
+
+### Tests
+
+```bash
+uv run pytest -v # runs all tests
+```
+
+### Linting & pre-commit rules
 
 - This project uses the default python linting rules of [Ruff](https://docs.astral.sh/ruff/)
 
@@ -275,7 +298,7 @@ ruff check   # Lint all files in the current directory.
 ruff format  # Format all files in the current directory.
 ```
 
-Activating pre-commit hooks is available (run once on setup)
+- Activating pre-commit hooks is available (run once on setup)
 
 ```bash
 uv sync
@@ -287,34 +310,25 @@ Any commit fails if the pre-commit hooks fail.
 **Run pre-commit in all files:**
 
 ```bash
-pre-commit run --all-files
+uv run pre-commit run --all-files
 ```
 
-Pre-download NLTK in your local environment
-```bash
-uv run python -c "import nltk; nltk.download('punkt'); nltk.download('punkt_tab')"
-```
+### Docker Cheatset
 
-## Quick Setup
-
-### Docker
 
 ```bash
 docker compose up -d # starts local environment (Ollama, Sandbox, and App)
 curl http://localhost:{LOCALPORT}/api/tags # verify locally if Ollama is working
-
-uv run pytest -v # tests
-
-uv run bash ./runner.sh # run main loop
-
 docker compose down # stop environment
 ```
 
-# CI
+## CI
 
 Github Actions is setup to run **.ci-pre-commit.yml** , which (presently) runs the exact same pre-commit hooks set up in **.pre-commit-config.yaml**. As these hooks can be manually bypassed, this serves as a way to enforce these same rules on the main branch, guaranteeing its code quality. It also makes the development process more transparent.
 
-# Original task / Enunciado (PT):
+[Dependabot](https://github.com/dependabot) is also set up to update dependencies automatically in a weekly basis.
+
+## Original task / Enunciado (PT):
 
 Desenvolver uma harness reutilizável para apoiar a criação e evolução de projetos de software. A solução deve permitir configurar novos projetos e automatizar práticas de engenharia de software. Em particular, a harness deve apoiar um agente de desenvolvimento, tal como Cursor, Claude, Codex ou OpenCode. O enunciado é deliberadamente aberto: cada grupo deve definir o seu contexto, arquitetura e tecnologias, justificando as escolhas.
 
@@ -332,8 +346,8 @@ O caráter open-ended é intencional: permite explorar problemas, ferramentas e 
 
 ---
 
-João Louro
+## Authors
 
-André Silva
-
-Margarida Grilo
+- João Louro ([@JoaoCLouro](https://github.com/JoaoCLouro))
+- André Silva ([@aliien15](https://github.com/aliien15))
+- Margarida Grilo ([@SebilleK](https://github.com/SebilleK))
