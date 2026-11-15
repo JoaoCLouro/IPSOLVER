@@ -531,6 +531,11 @@ class SandBox:
 
         Returns:
             QueryResult: The result of the query.
+
+        Raises:
+            QueryError: If the sandbox server is unavailable or if there is an error in the request
+            TimeoutError: If the request to the sandbox server times out
+            HTTPClient.HTTPException: If there is an HTTP error in the request to the sandbox server
         """
         if not hasattr(self, "_connection"):
             return QueryResult(
@@ -543,7 +548,7 @@ class SandBox:
         # The sandbox server will execute the tool call and return the result.
         payload: dict[str, object] = {
             "name": message.tool_name,
-            "arguments": message.content,
+            "arguments": json.loads(message.content),
         }
 
         # Send the request to the sandbox server
@@ -555,21 +560,15 @@ class SandBox:
                 headers={"Content-Type": "application/json"},
             )
             response = self._connection.getresponse()
-            response_data = json.loads(response.read())
+            status = response.status
+            text = response.read().decode("utf-8", errors="replace")
+            answer = text if status < 400 else f"Error {status}: {text}"
+            return QueryResult(answer, status, response.reason, MessageRole.SYSTEM)
+        except TimeoutError as e:
             return QueryResult(
-                response_data.get("result", ""),
-                response.status,
-                response_data.get("reason", ""),
-                MessageRole.HARNESS,
-                tool_calls=tuple(
-                    ToolCall(c["function"]["name"], c["function"]["arguments"])
-                    for c in response_data.get("tool_calls", [])
-                ),
-                thinking=response_data.get("thinking"),
-                prompt_tokens=response_data.get("prompt_tokens", 0),
-                completion_tokens=response_data.get("completion_tokens", 0),
-                finish_reason=response_data.get("finish_reason", ""),
+                "", HTTPStatus.GATEWAY_TIMEOUT.value, str(e), MessageRole.SYSTEM
             )
+
         except HTTPClient.HTTPException as e:
             return QueryResult(
                 "", HTTPStatus.INTERNAL_SERVER_ERROR, str(e), MessageRole.SYSTEM
