@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
-from typing import cast
+from typing import Any
 
 import httpx
 from ollama import ChatResponse, Client, ResponseError
@@ -204,7 +204,9 @@ class QueryResult:
     ):
         self.err = QueryError(error, reason) if error != HTTPStatus.OK.value else None
         self.result = (
-            Message(role, result, tool_calls=tool_calls) if self.err is None else None
+            Message(role, result, tool_calls=tool_calls, finish_reason=finish_reason)
+            if self.err is None
+            else None
         )
         self.thinking = thinking
         self.prompt_tokens = prompt_tokens
@@ -225,7 +227,7 @@ class QueryResult:
         assert self.result is not None
         return self.result
 
-    def map_err(self, func: Callable[[QueryError], QueryError]) -> QueryResult:
+    def map_err(self, func: Callable[[QueryError], Any]) -> Any:
         """
         Applies a function to the error of the query if an error occurred.
 
@@ -233,13 +235,11 @@ class QueryResult:
             func (callable): A function to apply to the error.
 
         Returns:
-            QueryResult: A new QueryResult with the function applied to the error, or the original result.
+            Any: The result of applying the function to the error, or the QueryResult itself if no error occurred.
         """
         if self.err is None:
             return self
-        new_error = func(self.err)
-        assert new_error is not None
-        return QueryResult("", new_error.error_code, new_error.reason)
+        return func(self.err)
 
 
 class Provider:
@@ -259,7 +259,7 @@ class Provider:
     def __init__(
         self,
         provider: ProviderType = ProviderType.OLLAMA,
-        model: str = os.getenv("OLLAMA_MODEL", "qwen2.5:3b"),
+        model: str = os.getenv("OLLAMA_MODEL", "qwen3:1.7b"),
         dry_run: bool = False,
     ):
         """
@@ -290,6 +290,11 @@ class Provider:
                         keep_alive=-1,
                         stream=True,
                     )
+                except HTTPClient.HTTPException as e:
+                    raise QueryError(
+                        HTTPStatus.INTERNAL_SERVER_ERROR.value,
+                        str(e),
+                    ) from e
                 except ResponseError as e:
                     raise QueryError(
                         e.status_code
@@ -370,13 +375,24 @@ class Provider:
 
         wire_messages = self._wire_messages(messages)
 
+        import hashlib
+
+        def _h(o: object) -> str:
+            return hashlib.md5(
+                json.dumps(o, sort_keys=True, default=str).encode()
+            ).hexdigest()[:8]
+
+        print("[DEBUG] tools", _h(tool_schemas), "msgs", [_h(m) for m in wire_messages])
+
         # Use the Ollama client to send the message
+        assert self._client is not None
         try:
-            stream: Iterator[ChatResponse] = cast(Client, self._client).chat(
+            stream: Iterator[ChatResponse] = self._client.chat(
                 model=self.model,
                 messages=wire_messages,
                 tools=tool_schemas or None,
                 stream=True,
+                think=False,
                 keep_alive=1,
             )
 
@@ -385,7 +401,6 @@ class Provider:
             collector: list[ChatResponse] = list(stream)
 
         except ResponseError as e:
-            print(f"\n[DEBUG] Ollama 500 Error: {e.error}\n")
             status = (
                 e.status_code
                 if e.status_code > 0
@@ -527,22 +542,28 @@ class SandBox:
 
         Returns:
             QueryResult: The result of the query.
+
+        Raises:
+            QueryError: If the sandbox server is unavailable or if there is an error in the request
+            TimeoutError: If the request to the sandbox server times out
+            HTTPClient.HTTPException: If there is an HTTP error in the request to the sandbox server
         """
         if not hasattr(self, "_connection"):
             return QueryResult(
                 "", HTTPStatus.SERVICE_UNAVAILABLE, "No connection established."
             )
 
-        # Prepare the request payload
-        # The payload has the expected fields of the sandbox server:
-        # name and arguments for the tool call, along with all tools available in the sandbox.
-        # The sandbox server will execute the tool call and return the result.
-        payload: dict[str, object] = {
-            "name": message.tool_name,
-            "arguments": message.content,
-        }
+        try:
+            arguments = json.loads(message.content)
+        except ValueError as e:
+            return QueryResult(
+                "",
+                HTTPStatus.BAD_REQUEST.value,
+                f"tool arguments are not valid JSON: {e}",
+                MessageRole.SYSTEM,
+            )
+        payload: dict[str, object] = {"name": message.tool_name, "arguments": arguments}
 
-        # Send the request to the sandbox server
         try:
             self._connection.request(
                 "POST",
@@ -551,24 +572,29 @@ class SandBox:
                 headers={"Content-Type": "application/json"},
             )
             response = self._connection.getresponse()
-            response_data = json.loads(response.read())
+            text = response.read().decode("utf-8", errors="replace")
+            if response.status >= 400:
+                # keep the sandbox's own message, it is written for the model
+                return QueryResult(
+                    "", response.status, text or response.reason, MessageRole.SYSTEM
+                )
             return QueryResult(
-                response_data.get("result", ""),
-                response.status,
-                response_data.get("reason", ""),
-                MessageRole.HARNESS,
-                tool_calls=tuple(
-                    ToolCall(c["function"]["name"], c["function"]["arguments"])
-                    for c in response_data.get("tool_calls", [])
-                ),
-                thinking=response_data.get("thinking"),
-                prompt_tokens=response_data.get("prompt_tokens", 0),
-                completion_tokens=response_data.get("completion_tokens", 0),
-                finish_reason=response_data.get("finish_reason", ""),
+                text, response.status, response.reason, MessageRole.SYSTEM
+            )
+        except TimeoutError as e:
+            self._connection.close()
+            return QueryResult(
+                "", HTTPStatus.GATEWAY_TIMEOUT.value, str(e), MessageRole.SYSTEM
+            )
+        except OSError as e:  # refused, reset, broken pipe
+            self._connection.close()
+            return QueryResult(
+                "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
             )
         except HTTPClient.HTTPException as e:
+            self._connection.close()
             return QueryResult(
-                "", HTTPStatus.INTERNAL_SERVER_ERROR, str(e), MessageRole.SYSTEM
+                "", HTTPStatus.INTERNAL_SERVER_ERROR.value, str(e), MessageRole.SYSTEM
             )
 
     # ==========================
@@ -585,5 +611,9 @@ class SandBox:
         """
 
         host, port = SANDBOX_LOCAL_URL.replace("http://", "", 1).split(":", 1)
-        h = HTTPClient.HTTPConnection(host, int(port))
+        h = HTTPClient.HTTPConnection(host, int(port), timeout=120)
+        if not h:
+            raise ConnectionError(
+                f"Failed to establish connection to sandbox server at {SANDBOX_LOCAL_URL}"
+            )
         return h

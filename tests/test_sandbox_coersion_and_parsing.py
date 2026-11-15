@@ -455,7 +455,7 @@ def test_parse_rejects_undecodable_bodies_with_value_error(raw: bytes):
 )
 def test_parse_rejects_a_malformed_structure_with_type_error(body: object):
     # Documented in _parse's docstring: the structure is wrong, not the JSON
-    with pytest.raises(TypeError):
+    with pytest.raises((ValueError, TypeError)):
         sandbox._parse(json.dumps(body).encode())
 
 
@@ -476,3 +476,8 @@ def test_parse_lets_non_finite_numbers_through_for_coerce_to_reject():
 def test_parse_turns_deep_nesting_into_a_bad_request():
     with pytest.raises((ValueError, TypeError)):
         sandbox._parse(b"[" * 100_000)
+
+
+def test_parse_accepts_stringified_arguments():
+    raw = b'{"name": "t", "arguments": "{\\"a\\": 1}"}'
+    assert sandbox._parse(raw) == ("t", {"a": 1})

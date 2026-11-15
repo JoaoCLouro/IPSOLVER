@@ -25,7 +25,10 @@ services:
       - OLLAMA_NUM_PARALLEL=1
       - OLLAMA_CONTEXT_LENGTH=4096
       - OLLAMA_KEEP_ALIVE=true
-    mem_limit: 8g # Changeable
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3:1.7b}
+      - OLLAMA_MAX_TOKENS=${MAX_TOKENS:-2048}
+      - OLLAMA_CONTEXT_LENGTH=${CONTEXT_LENGTH:-16384}
+    mem_limit: 10g # Changeable
     networks:
       - default
       - llm
@@ -34,7 +37,7 @@ services:
     container_name: model-puller
     image: docker.io/ollama/ollama:0.40.6
     # Requires a .env file with OLLAMA_MODEL as a field else pulls the default
-    command: pull ${OLLAMA_MODEL:-qwen2.5:3b}
+    command: pull ${OLLAMA_MODEL:-qwen3:1.7b}
     environment:
       - OLLAMA_HOST=http://ollama:11434
     depends_on:
@@ -58,6 +61,8 @@ services:
     tty: true
     environment:
       - IPSOLVER_CONFIG=/app/config.toml
+      - OLLAMA_LOCAL_URL=http://ollama:11434
+      - SANDBOX_LOCAL_URL=http://sandbox:8080
     depends_on:
       ollama:
         condition: service_healthy

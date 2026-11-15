@@ -80,6 +80,200 @@ def write_file(
 
 
 @registry.register
+def delete_file(
+    path: Annotated[
+        str,
+        Field(description="The path to the file to delete, relative to the workspace."),
+    ],
+) -> str:
+    """Deletes a file in the local workspace."""
+    try:
+        file_path = _resolve_safe_path(path)
+    except PermissionError as e:
+        return f"Error: {e}"
+
+    if not file_path.exists():
+        return f"Error: File '{path}' does not exist."
+
+    if not file_path.is_file():
+        return f"Error: Path '{path}' is not a file."
+
+    file_path.unlink()
+    return f"Success: File '{path}' deleted successfully."
+
+
+@registry.register
+def create_file(
+    path: Annotated[
+        str,
+        Field(description="The path to the file to create, relative to the workspace."),
+    ],
+) -> str:
+    """Creates a new file in the local workspace."""
+    try:
+        file_path = _resolve_safe_path(path)
+    except PermissionError as e:
+        return f"Error: {e}"
+
+    if file_path.exists():
+        return f"Error: File '{path}' already exists."
+
+    # Ensure parent directories exist
+    file_path.parent.mkdir(parents=True, exist_ok=True)
+    file_path.touch()
+    return f"Success: File '{path}' created successfully."
+
+
+@registry.register
+def create_directory(
+    dir_path: Annotated[
+        str,
+        Field(
+            description="The path to the directory to create, relative to the workspace."
+        ),
+    ],
+) -> str:
+    """Creates a new directory in the local workspace."""
+    try:
+        resolved_dir_path = _resolve_safe_path(dir_path)
+    except PermissionError as e:
+        return f"Error: {e}"
+
+    if resolved_dir_path.exists():
+        return f"Error: Directory '{dir_path}' already exists."
+
+    resolved_dir_path.mkdir(parents=True, exist_ok=True)
+    return f"Success: Directory '{dir_path}' created successfully."
+
+
+@registry.register
+def delete_directory(
+    dir_path: Annotated[
+        str,
+        Field(
+            description="The path to the directory to delete, relative to the workspace."
+        ),
+    ],
+) -> str:
+    """Deletes a directory in the local workspace."""
+    try:
+        resolved_dir_path = _resolve_safe_path(dir_path)
+    except PermissionError as e:
+        return f"Error: {e}"
+
+    if not resolved_dir_path.exists():
+        return f"Error: Directory '{dir_path}' does not exist."
+
+    if not resolved_dir_path.is_dir():
+        return f"Error: Path '{dir_path}' is not a directory."
+
+    # Remove the directory and its contents
+    for child in resolved_dir_path.rglob("*"):
+        if child.is_file():
+            child.unlink()
+        elif child.is_dir():
+            child.rmdir()
+    resolved_dir_path.rmdir()
+
+    return f"Success: Directory '{dir_path}' deleted successfully."
+
+
+@registry.register
+def list_files_under_dir(
+    dir_path: Annotated[
+        str,
+        Field(
+            description="The directory path to list files from, relative to the workspace."
+        ),
+    ],
+) -> str:
+    """Lists all files under a given directory in the local workspace."""
+    try:
+        resolved_dir_path = _resolve_safe_path(dir_path)
+    except PermissionError as e:
+        return f"Error: {e}"
+
+    if not resolved_dir_path.exists():
+        return f"Error: Directory '{dir_path}' does not exist."
+    if not resolved_dir_path.is_dir():
+        return f"Error: Path '{dir_path}' is not a directory."
+
+    # List all files under the directory
+    file_list = [
+        f"-> {file.relative_to(WORKSPACE_PATH)}"
+        for file in resolved_dir_path.rglob("*")
+        if file.is_file()
+    ]
+
+    return "\n".join(file_list) if file_list else f"No files found under '{dir_path}'."
+
+
+@registry.register
+def list_directories_under_dir(
+    dir_path: Annotated[
+        str,
+        Field(
+            description="The directory path to list directories from, relative to the workspace."
+        ),
+    ],
+) -> str:
+    """Lists all directories under a given directory in the local workspace."""
+    try:
+        resolved_dir_path = _resolve_safe_path(dir_path)
+    except PermissionError as e:
+        return f"Error: {e}"
+
+    if not resolved_dir_path.exists():
+        return f"Error: Directory '{dir_path}' does not exist."
+    if not resolved_dir_path.is_dir():
+        return f"Error: Path '{dir_path}' is not a directory."
+
+    # List all directories under the directory
+    dir_list = [
+        f"/ {directory.relative_to(WORKSPACE_PATH)}"
+        for directory in resolved_dir_path.rglob("*")
+        if directory.is_dir()
+    ]
+
+    return (
+        "\n".join(dir_list) if dir_list else f"No directories found under '{dir_path}'."
+    )
+
+
+@registry.register
+def file_system_under_dir(
+    dir_path: Annotated[
+        str,
+        Field(
+            description="The directory path to list the file system from, relative to the workspace."
+        ),
+    ],
+) -> str:
+    """Lists the entire file system under a given directory in the local workspace."""
+    try:
+        resolved_dir_path = _resolve_safe_path(dir_path)
+    except PermissionError as e:
+        return f"Error: {e}"
+
+    if not resolved_dir_path.exists():
+        return f"Error: Directory '{dir_path}' does not exist."
+    if not resolved_dir_path.is_dir():
+        return f"Error: Path '{dir_path}' is not a directory."
+
+    # List all files and directories under the directory
+    fs_list = [
+        f"{'/ ' if item.is_dir() else '-> '} {item.relative_to(WORKSPACE_PATH)}"
+        for item in resolved_dir_path.rglob("*")
+    ]
+
+    return (
+        "\n".join(fs_list)
+        if fs_list
+        else f"No files or directories found under '{dir_path}'."
+    )
+
+
+@registry.register
 def explore_path(
     path: Annotated[
         str,

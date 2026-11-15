@@ -63,6 +63,7 @@ Available args for the this files execution are the following:
 * `./runner.sh log`: Outputs a report on the containers usage (similar to docker logs)
 * `./runner.sh down`: Stops the containers keeping their volumes and the models pulled to Ollama (if the case)
 * `./runner.sh build`: Simply build all containers without serving the application
+* `docker volume rm ipsolver_ollama`: Delete the ollama volute in case of a corrupted run
 
 While in the loop you can prompt the Interface to get an answer back, you can also enter `exit` or `quit` to leave the application caching your session into memory.
 
@@ -96,10 +97,6 @@ In the current stage of this project there are 3 main containers:
 * **`SandBox`**: The working environment for the harness to test and execute commands;
 
 The following sections explain each container a bit deeper.
-
-
-
----
 
 ### Harness
 
