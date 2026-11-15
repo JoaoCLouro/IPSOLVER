@@ -23,8 +23,7 @@ services:
       - OLLAMA_HOST=0.0.0.0
       - OLLAMA_MAX_LOADED_MODELS=1
       - OLLAMA_NUM_PARALLEL=1
-      - OLLAMA_CONTEXT_LENGTH=4096
-      - OLLAMA_KEEP_ALIVE=true
+      - OLLAMA_KEEP_ALIVE=-1
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3:1.7b}
       - OLLAMA_MAX_TOKENS=${MAX_TOKENS:-2048}
       - OLLAMA_CONTEXT_LENGTH=${CONTEXT_LENGTH:-16384}
@@ -60,9 +59,9 @@ services:
     stdin_open: true
     tty: true
     environment:
-      - IPSOLVER_CONFIG=/app/config.toml
       - OLLAMA_LOCAL_URL=http://ollama:11434
       - SANDBOX_LOCAL_URL=http://sandbox:8080
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3:1.7b}
     depends_on:
       ollama:
         condition: service_healthy
@@ -76,8 +75,6 @@ services:
       - exec
     volumes:
       - harness-data:/data
-      # Mounts the default config file to the container as read-only
-      - ./config/defaults.toml:/app/config.toml:ro
     read_only: true
     # Tmp folder
     tmpfs:
@@ -94,30 +91,37 @@ services:
       context: .
       target: sandbox
     init: true
-    # File struct ownership setter
-    user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
     mem_limit: 2g
     cpus: 2
     pids_limit: 256
     healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:8080/health" ]
+      # Python is already in the image, so curl is not needed
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request as u; u.urlopen('http://localhost:8080/health', timeout=3)"
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 15s
     volumes:
-      - ./workspace:/workspace
+      - workspace:/workspace
     working_dir: /workspace
     environment:
       - HOME=/tmp
+      # With a read-only filesystem git cannot persist a config identity
+      - GIT_AUTHOR_NAME=${GIT_AUTHOR_NAME:-sandbox_agent}
+      - GIT_AUTHOR_EMAIL=${GIT_AUTHOR_EMAIL:-sandbox@localhost}
+      - GIT_COMMITTER_NAME=${GIT_AUTHOR_NAME:-sandbox_agent}
+      - GIT_COMMITTER_EMAIL=${GIT_AUTHOR_EMAIL:-sandbox@localhost}
+      - GIT_PASSWORD=${GIT_PASSWORD:-}
     networks:
       - exec
     read_only: true
     tmpfs:
       - /tmp
-      - /opt/pyright-cache
-    cap_drop:
-      - ALL
+    cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
 
@@ -130,3 +134,4 @@ networks:
 volumes:
   ollama:
   harness-data:
+  workspace:

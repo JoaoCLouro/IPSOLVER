@@ -1,8 +1,6 @@
 import os.path
 import sys
-import tomllib
 from enum import Enum
-from pathlib import Path
 
 from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 from ipsolver.l1_connection_shell import provider
@@ -14,9 +12,6 @@ from ipsolver.l3_loops.agentloop import AgentLoop
 
 LOCAL_ALIASES = provider.LOCAL_ALIASES
 CLOUD_ALIASES: set[str] = getattr(provider, "CLOUD_ALIASES", {"cloud"})
-
-
-DEFAULT_CONFIG_PATH = "config"  # Temporary default config path, can be changed later
 
 # Define the path to the .env file relative to the README.md file
 ENV_PATH = os.path.join(os.path.dirname("README.md"), ".env")
@@ -35,19 +30,16 @@ def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
 
     if mode == "harness":
-        run_harness(
-            Path(sys.argv[2]) if len(sys.argv) > 2 else Path(DEFAULT_CONFIG_PATH)
-        )
+        _run_harness()
     elif mode == "sandbox":
         await_connections()
     else:
         sys.exit("usage: ipsolver [harness|sandbox] [path_to_config_file]")
 
 
-def run_harness(settings: Path) -> None:
+def _run_harness() -> None:
     """
     Main function to run the IPSolver Harness service.
-    Requires a settings file path to be provided as a command line argument.
 
     Runs the harness service based on the provided settings file.
     If no settings file path is provided, it defaults to a predefined path and ENV variables.
@@ -56,17 +48,12 @@ def run_harness(settings: Path) -> None:
     - OLLAMA_LOCAL_URL: The URL for the local Ollama server.
     - SANDBOX_LOCAL_URL: The URL for the local Sandbox server.
     - MAX_TOKENS: The maximum number of tokens for the agent loop (default is 8192).
+    - CONTEXT_LENGTH: The context length for the agent loop (default is 16384).
     - MODE: The mode of operation (local or cloud).
 
     """
 
-    if not settings.exists():
-        print(
-            f"Config file not found at {settings}. Defaulting to {DEFAULT_CONFIG_PATH}."
-        )
-        settings = Path(DEFAULT_CONFIG_PATH)
-
-    load_envvars(settings)
+    _load_envvars()
 
     type = (
         ProviderType.OLLAMA
@@ -82,7 +69,7 @@ def run_harness(settings: Path) -> None:
     repl.run_repl(agentloop)
 
 
-def load_envvars(path: Path) -> None:
+def _load_envvars() -> None:
     """
     Load environment variables from the provided configuration file.
     Path given is already checked to exist before calling this function.
@@ -93,24 +80,24 @@ def load_envvars(path: Path) -> None:
     Returns:
         None
     """
-    with open(path, "rb") as f:
-        config_data = tomllib.load(f)
 
-    mode_str = config_data.get("mode", "local").lower()
+    mode_str = os.getenv("mode", "local").lower()
     if mode_str not in [Mode.LOCAL.value, Mode.CLOUD.value]:
         mode_str = "local"  # Default to local if invalid mode is provided
-    ollama_url = config_data.get("ollama_url", OLLAMA_LOCAL_URL)
+    ollama_url = os.getenv("ollama_url", OLLAMA_LOCAL_URL)
     if ollama_url == "":
         ollama_url = OLLAMA_LOCAL_URL
-    sandbox_url = config_data.get("sandbox_url", SANDBOX_LOCAL_URL)
+    sandbox_url = os.getenv("sandbox_url", SANDBOX_LOCAL_URL)
     if sandbox_url == "":
         sandbox_url = SANDBOX_LOCAL_URL
-    max_tokens = config_data.get("max_tokens", 8192)
+    context_length = os.getenv("context_length", "16384")
+    max_tokens = os.getenv("max_tokens", "8192")
 
     os.environ["MODE"] = mode_str
     os.environ["OLLAMA_LOCAL_URL"] = ollama_url
     os.environ["SANDBOX_LOCAL_URL"] = sandbox_url
-    os.environ["MAX_TOKENS"] = str(max_tokens)
+    os.environ["CONTEXT_LENGTH"] = str(context_length)
+    os.environ["MAX_TOKENS"] = str(max_tokens if int(max_tokens) >= 8192 else 8192)
 
 
 if __name__ == "__main__":

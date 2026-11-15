@@ -23,9 +23,6 @@ FROM base AS app
 # Non-login user with a fixed id (1000 is often taken in Ubuntu-style images)
 RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin harness && mkdir -p /data && chown harness:harness /data
 COPY --from=build /opt/venv /opt/venv
-ARG CONFIG_FILE=config/defaults.toml
-COPY ${CONFIG_FILE} /app/config.toml
-ENV IPSOLVER_CONFIG=/app/config.toml
 USER harness
 WORKDIR /data
 ENTRYPOINT ["/opt/venv/bin/ipsolver"]
@@ -35,30 +32,36 @@ CMD ["harness", "/app/config.toml"]
 
 FROM base AS sandbox
 COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /uvx /bin/
-RUN apt-get update && apt-get install -y --no-install-recommends git curl && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10002 --no-create-home --shell /usr/sbin/nologin sandbox \
+ && mkdir -p /workspace && chown sandbox:sandbox /workspace
 ENV PYRIGHT_PYTHON_CACHE_DIR=/opt/pyright-cache
+
 WORKDIR /opt/harness-src
 COPY pyproject.toml uv.lock ./
+RUN UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-editable --no-install-project
 COPY src ./src
-# Required by the toml file
 COPY README.md ./
+RUN UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-editable
 
-# Runs a warmup to pre-populate the pyright cache, so that the first run of pyright is faster
-RUN UV_PROJECT_ENVIRONMENT=/opt/venv \
-    uv sync --frozen --no-editable \
- && /opt/venv/bin/python -c "import nltk; nltk.download('punkt', download_dir='/opt/venv/share/nltk_data'); nltk.download('punkt_tab', download_dir='/opt/venv/share/nltk_data')" \
+# Warmups, cached unless the dependencies change
+RUN mkdir -p /opt/pyright-cache \
  && echo 'x: int = 1' > /tmp/warmup.py \
  && /opt/venv/bin/pyright /tmp/warmup.py \
  && rm /tmp/warmup.py \
- && mkdir -p /opt/pyright-cache \
+ && echo "pyright cache contents:" && ls -A /opt/pyright-cache \
  && chmod -R a+rX /opt/venv /opt/pyright-cache
-# Above adds executable permissions recursively and read permissions for all users to the virtual environment and pyright cache directories
+ RUN echo 'x: int = 1' > /tmp/warmup.py \
+ && /opt/venv/bin/pyright /tmp/warmup.py && rm /tmp/warmup.py \
+ && chmod -R a+rX /opt/venv /opt/pyright-cache
 
 ENV PATH="/opt/venv/bin:${PATH}" \
     UV_OFFLINE=1 \
     UV_CACHE_DIR=/tmp/uv-cache \
     RUFF_CACHE_DIR=/tmp/ruff-cache
+USER sandbox
+WORKDIR /workspace
 EXPOSE 8080
 ENTRYPOINT ["/opt/venv/bin/ipsolver"]
-# Might need to be changed later
 CMD ["sandbox"]

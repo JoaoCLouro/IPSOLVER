@@ -20,8 +20,8 @@ from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 """
 
 
-LOCAL_ALIASES = ["ollama_local", "local"]
-CLOUD_ALIASES = ["ollama_cloud", "cloud"]
+LOCAL_ALIASES = ["ollama", "local"]
+CLOUD_ALIASES = ["openrouter", "cloud"]
 
 
 class ProviderType(enum.Enum):
