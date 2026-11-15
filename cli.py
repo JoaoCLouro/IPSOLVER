@@ -1,161 +1,143 @@
+from datetime import datetime
+
 from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.widgets import Button, Footer, Header, Input, RichLog, Static
+from textual.theme import Theme
+from textual.widgets import Button, Footer, Input, RichLog, Static
 
 # PLACEHOLDERS
 MOCK_AGENT_RESPONSE = "[Mock response from local Ollama model]"
-SYSTEM_GREETING = "[bold #00f3ff]System:[/bold #00f3ff] Welcome to IPSolver. Ready."
-USER_STOPPED_MSG = "[bold #ff003c]System:[/bold #ff003c] Generation stopped by user."
-AGENT_THINKING_MSG = "[bold #b900ff]Agent:[/bold #b900ff] Thinking..."
 MOCK_HISTORY = [
     "Help me with my IP project",
     "Explain GBN vs. SR",
     "What's gerrymandering?",
 ]
 
+# CUSTOM THEMES
+DARK_THEME = Theme(
+    name="ipsolver-dark",
+    primary="#00f3ff",
+    secondary="#ff007f",
+    accent="#b900ff",
+    foreground="#e4e4e7",
+    background="#09090b",
+    surface="#18181b",
+    error="#ff003c",
+    dark=True,
+)
+
+LIGHT_THEME = Theme(
+    name="ipsolver-light",
+    primary="#2563eb",
+    secondary="#4f46e5",
+    accent="#0d9488",
+    foreground="#1e293b",
+    background="#f8fafc",
+    surface="#e2e8f0",
+    error="#dc2626",
+    dark=False,
+)
+
+CHRISTMAS_THEME = Theme(
+    name="ipsolver-christmas",
+    primary="#16a34a",
+    secondary="#dc2626",
+    accent="#eab308",
+    foreground="#fefce8",
+    background="#0a1610",
+    surface="#132a1e",
+    error="#f87171",
+    dark=True,
+)
+
+MEADOW_THEME = Theme(
+    name="ipsolver-meadow",
+    primary="#1e6f50",
+    secondary="#8b1e3f",
+    accent="#b58900",
+    foreground="#1c241b",
+    background="#eef3ea",
+    surface="#dce6d5",
+    error="#b91c1c",
+    dark=False,
+)
+
+ALIEN_THEME = Theme(
+    name="ipsolver-alien",
+    primary="#39ff14",
+    secondary="#00e676",
+    accent="#a3e635",
+    foreground="#dcfce7",
+    background="#031208",
+    surface="#0a2915",
+    error="#ff3b30",
+    dark=True,
+)
+
+REDBULL_THEME = Theme(
+    name="ipsolver-redracing",
+    primary="#ff1e38",
+    secondary="#ffd60a",
+    accent="#ffffff",
+    foreground="#ffffff",
+    background="#1c0408",
+    surface="#330810",
+    error="#ff4d6d",
+    dark=True,
+)
+
+DARK_BLUE_THEME = Theme(
+    name="ipsolver-darkblue",
+    primary="#38bdf8",
+    secondary="#818cf8",
+    accent="#2dd4bf",
+    foreground="#e2e8f0",
+    background="#060d1f",
+    surface="#0f1e3d",
+    error="#fb7185",
+    dark=True,
+)
+
+THEME_SUBTITLES = {
+    "ipsolver-dark": "Stark Neon",
+    "ipsolver-light": "Daylight",
+    "ipsolver-darkblue": "Deep Blue",
+    "ipsolver-meadow": "Sebille",
+    "ipsolver-alien": "Alien Space",
+    "ipsolver-redracing": "Racing Red",
+    "ipsolver-christmas": "Xmas",
+}
+
 
 class IPSolver(App):
     """A CLI UI for IPSolver made with textual"""
 
-    # STYLING
-    # MOVING THIS LATER TO CUSTOM .TCSS
-    CSS = """
-    Screen {
-        background: #09090b;
-        color: #e4e4e7;
-    }
-
-    Header {
-        background: #09090b;
-        color: #e4e4e7;
-    }
-
-    HeaderTitle {
-        color: #00f3ff;
-        text-style: bold;
-    }
-
-    HeaderClock {
-        color: #b900ff; /* Neon Purple clock */
-    }
-
-    Footer {
-        background: #09090b;
-    }
-
-    FooterKey {
-        background: transparent;
-        color: #e4e4e7;
-    }
-
-    FooterKey .footer-key--key {
-        color: #ff007f;
-        background: transparent;
-        text-style: bold;
-    }
-
-    FooterKey .footer-key--description {
-        color: #b900ff;
-        background: transparent;
-    }
-
-    #main_area {
-        height: 100%;
-        transition: offset-x 400ms in_out_cubic;
-    }
-
-    #chat_log {
-        height: 1fr;
-        border: double #00f3ff;
-        background: transparent;
-        padding: 0 1;
-        transition: offset-x 400ms in_out_cubic;
-        scrollbar-size: 0 0;
-    }
-
-    #input_area {
-        height: auto;
-        dock: bottom;
-        transition: offset-x 200ms in_out_cubic;
-    }
-
-    #chat_input {
-        width: 1fr;
-        background: transparent;
-        border: double #ff007f;
-        transition: offset-x 200ms in_out_cubic;
-    }
-
-    #stop_btn {
-        display: none;
-        width: 10;
-        margin-top: 1;
-        background: #ff003c;
-        color: white;
-        text-style: bold;
-        border: none;
-        transition: offset-x 400ms in_out_cubic;
-    }
-
-    #stop_btn:hover {
-        pointer: pointer;
-        background: #ff3366;
-    }
-
-    #stop_btn.visible {
-        display: block;
-    }
-
-    #history_drawer {
-        dock: right;
-        width: 30;
-        background: #09090b;
-        height: 100%;
-        border: double #b900ff;
-        display: none;
-        padding: 1;
-        transition: offset-x 400ms in_out_cubic;
-    }
-
-    #history_drawer.visible {
-        display: block;
-    }
-
-    .drawer_title {
-        text-align: center;
-        text-style: bold;
-        color: #b900ff;
-        padding-bottom: 1;
-        transition: offset-x 400ms in_out_cubic;
-    }
-
-    .history_item {
-        width: 100%;
-        color:  #b900ff;
-        margin-bottom: 1;
-        padding: 1 1;
-        border: none;
-        transition: offset-x 400ms in_out_cubic;
-    }
-
-    .history_item:hover {
-        background: #ff007f;
-        color: #09090b;
-        pointer: pointer;
-    }
-    """
+    CSS_PATH = "ipsolver.tcss"
 
     BINDINGS = [  # noqa: RUF012
         ("h", "toggle_history", "History"),
         ("c", "enable_chat", "Chat"),
+        ("t", "switch_theme", "Theme Switch"),
         ("escape", "stop_action", "Stop / Unfocus"),
         ("q", "quit", "Quit"),
     ]
 
-    # ESTRUTURA PRINCIPAL
+    THEME_ORDER = (
+        "ipsolver-dark",
+        "ipsolver-light",
+        "ipsolver-christmas",
+        "ipsolver-darkblue",
+        "ipsolver-meadow",
+        "ipsolver-alien",
+        "ipsolver-redracing",
+    )
+
     def compose(self) -> ComposeResult:
-        yield Header()
+        with Horizontal(id="custom_header"):
+            yield Static("IPSolver", id="header_title")
+            yield Static(f"— {THEME_SUBTITLES['ipsolver-dark']}", id="header_subtitle")
+            yield Static("", id="header_clock")
 
         with Horizontal():
             with Vertical(id="main_area"):
@@ -173,10 +155,32 @@ class IPSolver(App):
 
         yield Footer()
 
-    # ACTIONS AND KEYBINDS
     def on_mount(self) -> None:
+        for theme in (
+            DARK_THEME,
+            LIGHT_THEME,
+            CHRISTMAS_THEME,
+            DARK_BLUE_THEME,
+            MEADOW_THEME,
+            ALIEN_THEME,
+            REDBULL_THEME,
+        ):
+            self.register_theme(theme)
+        self.theme = self.THEME_ORDER[0]
+
+        self._update_clock()
+        self.set_interval(1, self._update_clock)
+
         log = self.query_one(RichLog)
-        log.write(SYSTEM_GREETING)
+        c = self.current_theme
+        log.write(
+            f"[bold {c.primary}]System:[/bold {c.primary}] Welcome to IPSolver. Ready."
+        )
+
+    def _update_clock(self) -> None:
+        self.query_one("#header_clock", Static).update(
+            datetime.now().strftime("%H:%M:%S")
+        )
 
     def action_toggle_history(self) -> None:
         drawer = self.query_one("#history_drawer")
@@ -184,6 +188,12 @@ class IPSolver(App):
 
     def action_enable_chat(self) -> None:
         self.query_one(Input).focus()
+
+    def action_switch_theme(self) -> None:
+        current_idx = self.THEME_ORDER.index(self.theme)
+        self.theme = self.THEME_ORDER[(current_idx + 1) % len(self.THEME_ORDER)]
+        label = THEME_SUBTITLES.get(self.theme, self.theme)
+        self.query_one("#header_subtitle", Static).update(f"— {label}")
 
     def action_stop_action(self) -> None:
         self.app.set_focus(None)
@@ -194,35 +204,43 @@ class IPSolver(App):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "stop_btn":
             self.action_stop_action()
-            self.query_one(RichLog).write(USER_STOPPED_MSG)
+            c = self.current_theme
+            self.query_one(RichLog).write(
+                f"[bold {c.error}]System:[/bold {c.error}] Generation stopped by user."
+            )
 
     async def on_input_submitted(self, message: Input.Submitted) -> None:
         user_text = message.value.strip()
         if not user_text:
             return
 
+        c = self.current_theme
         log = self.query_one(RichLog)
-        log.write(f"[bold #ff007f]You:[/bold #ff007f] {user_text}")
+        log.write(f"[bold {c.secondary}]You:[/bold {c.secondary}] {user_text}")
         message.control.value = ""
 
         self.query_one("#chat_input").disabled = True
         self.query_one("#stop_btn").add_class("visible")
         self.run_agent_query(user_text)
 
-    # AGENT INTERACTION
     @work(thread=True)
     async def run_agent_query(self, query: str) -> None:
+        c = self.current_theme
         log = self.query_one(RichLog)
-        log.write(AGENT_THINKING_MSG)
+        self.app.call_from_thread(
+            log.write, f"[bold {c.accent}]Agent:[/bold {c.accent}] Thinking..."
+        )
 
-        # IMPLEMENT ACTUAL INTERACTION HERE
         import asyncio
 
         await asyncio.sleep(3)
         self.app.call_from_thread(self._finish_generation, MOCK_AGENT_RESPONSE)
 
     def _finish_generation(self, text: str) -> None:
-        self.query_one(RichLog).write(f"[bold #00f3ff]Agent:[/bold #00f3ff] {text}")
+        c = self.current_theme
+        self.query_one(RichLog).write(
+            f"[bold {c.primary}]Agent:[/bold {c.primary}] {text}"
+        )
         self.query_one("#stop_btn").remove_class("visible")
         input_widget = self.query_one("#chat_input")
         input_widget.disabled = False
