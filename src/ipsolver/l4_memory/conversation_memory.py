@@ -116,9 +116,10 @@ def _get_conversation_title(first_user_message: str, store: MemoryStore) -> str:
         If the generated summary (title) is blank, the stripped prompt is returned.
     """
     cleaned_input = first_user_message.strip()
+    # generating a random int to append in title, avoiding duplicates
+    random_int = random.randint(0, 100000)
 
     if len(cleaned_input) < 1:
-        random_int = random.randint(1, 1000)
         return f"Untitled conversation {random_int}"
 
     parser = PlaintextParser.from_string(  # pyright: ignore[reportUnknownMemberType]
@@ -129,10 +130,11 @@ def _get_conversation_title(first_user_message: str, store: MemoryStore) -> str:
     # summary of prompt = title
     # parser returns a tuple of sentence objects, in this case with only 1 value
     sentences = cast(tuple[object, ...], summarizer(parser.document, 1))
+
     # the title should be summary string of the object OR the prompt itself stripped as a fallback!
     if sentences:
-        title = str(sentences[0]).strip()
+        title = f"{str(sentences[0]).strip()}_{random_int}"
         if title:
-            return title
+            return f"{title}_{random_int}"
 
     return cleaned_input  # no sentence found fallback

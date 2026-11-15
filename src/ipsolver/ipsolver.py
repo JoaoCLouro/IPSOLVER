@@ -78,7 +78,6 @@ def run_harness(settings: Path) -> None:
         client=Provider(type, model=os.getenv("OLLAMA_MODEL", "qwen3:4b")),
         sandbox=SandBox(),
         registry=registry,
-        max_tokens=int(os.getenv("MAX_TOKENS", str(8192))) or 8192,
     )
     repl.run_repl(agentloop)
 
@@ -112,9 +111,6 @@ def load_envvars(path: Path) -> None:
     os.environ["OLLAMA_LOCAL_URL"] = ollama_url
     os.environ["SANDBOX_LOCAL_URL"] = sandbox_url
     os.environ["MAX_TOKENS"] = str(max_tokens)
-    os.environ["OLLAMA_MODEL"] = config_data.get(
-        "model", "qwen3:4b"
-    ) or config_data.get("ollama_model", "qwen3:4b")  # Default model if not specified
 
 
 if __name__ == "__main__":

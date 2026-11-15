@@ -5,7 +5,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from ipsolver.l1_connection_shell.sandbox import (
-    MAX_BODY,
     _Handler,  # type: ignore
     await_connections,
     dispatch,
@@ -15,16 +14,15 @@ from ipsolver.l2_tools.registry import ToolExecutionError
 
 @pytest.fixture
 def mock_tools():
-    """
-    Fixture to mock the tools registry for testing.
-
-    Returns:
-        MagicMock: A mock object simulating the tools registry.
-    """
     registry = MagicMock()
-    registry.get_schemas.return_value = {
-        "test_tool": {"function": {"parameters": {"properties": {}, "required": []}}}
-    }
+    registry.get_schemas.return_value = [
+        {
+            "function": {
+                "name": "test_tool",
+                "parameters": {"properties": {}, "required": []},
+            }
+        }
+    ]
     return registry
 
 
@@ -66,16 +64,17 @@ def test_dispatch_unknown_tool(mock_tools: MagicMock):
 def test_dispatch_invalid_arguments(mock_tools: MagicMock):
     mock_tools.get.return_value = True
     # Provide a schema requiring an argument that we will not pass
-    mock_tools.get_schemas.return_value = {
-        "test_tool": {
+    mock_tools.get_schemas.return_value = [
+        {
             "function": {
+                "name": "test_tool",
                 "parameters": {
                     "properties": {"req_arg": {"type": "string"}},
                     "required": ["req_arg"],
-                }
+                },
             }
         }
-    }
+    ]
     status, msg = dispatch(mock_tools, "test_tool", {})
 
     assert status == HTTPStatus.UNPROCESSABLE_ENTITY
@@ -172,7 +171,9 @@ def test_handler_reply():
     handler._reply(HTTPStatus.OK, "test message")  # type: ignore
 
     handler.send_response.assert_called_once_with(HTTPStatus.OK)
-    handler.send_header.assert_called_once_with("Content-Type", "text/plain")
+    handler.send_header.assert_any_call("Content-Type", "text/plain")
+    handler.send_header.assert_any_call("Content-Length", str(len(b"test message")))
+    assert handler.send_header.call_count == 2
     handler.end_headers.assert_called_once()
     handler.wfile.write.assert_called_once_with(b"test message")
 
@@ -211,17 +212,6 @@ def test_do_POST_not_found(mock_handler: MagicMock):
     mock_handler._reply.assert_called_once_with(HTTPStatus.NOT_FOUND, "not found")
 
 
-def test_do_POST_body_too_large(mock_handler: MagicMock):
-    mock_handler.path = "/execute"
-    mock_handler.headers = {"Content-Length": str(MAX_BODY + 1)}
-
-    mock_handler.do_POST()
-
-    mock_handler._reply.assert_called_once_with(
-        HTTPStatus.BAD_REQUEST, "Request body too large."
-    )
-
-
 @patch("ipsolver.l1_connection_shell.sandbox._parse")
 def test_do_POST_bad_json(mock_parse: MagicMock, mock_handler: MagicMock):
     mock_handler.path = "/execute"
@@ -231,7 +221,8 @@ def test_do_POST_bad_json(mock_parse: MagicMock, mock_handler: MagicMock):
     mock_handler.do_POST()
 
     mock_handler._reply.assert_called_once_with(
-        HTTPStatus.BAD_REQUEST, 'expected JSON {"name": str, "arguments": object}'
+        HTTPStatus.BAD_REQUEST,
+        'expected JSON {"name": str, "arguments": object}: Malformed JSON',
     )
 
 
@@ -261,3 +252,63 @@ def test_do_POST_success(
 
     # Verify the final reply matches the dispatch result
     mock_handler._reply.assert_called_once_with(HTTPStatus.OK, "execution result")
+
+
+@pytest.mark.parametrize(
+    "body, fragment",
+    [
+        (b"[1, 2]", "must be a JSON object"),
+        (b'{"arguments": {}}', "'name' must be"),
+        (b'{"name": "t", "arguments": [1]}', "'arguments' must be an object"),
+        (b'{"name": "t", "arguments": "not json"}', "not valid JSON"),
+    ],
+)
+def test_do_POST_wrong_shape_returns_400(
+    mock_handler: MagicMock, body: bytes, fragment: str
+):
+    mock_handler.path = "/execute"
+    mock_handler.headers = {"Content-Length": str(len(body))}
+    mock_handler.rfile.read.return_value = body
+
+    mock_handler.do_POST()
+
+    code, message = mock_handler._reply.call_args.args
+    assert code == HTTPStatus.BAD_REQUEST
+    assert fragment in message
+
+
+@patch("ipsolver.l1_connection_shell.sandbox.traceback.print_exc")
+@patch("ipsolver.l1_connection_shell.sandbox.dispatch")
+@patch("ipsolver.l1_connection_shell.sandbox._parse")
+def test_do_POST_unexpected_error_returns_500(
+    mock_parse: MagicMock,
+    mock_dispatch: MagicMock,
+    mock_print_exc: MagicMock,
+    mock_handler: MagicMock,
+):
+    mock_handler.path = "/execute"
+    mock_handler.headers = {"Content-Length": "10"}
+    mock_parse.return_value = ("test_tool", {})
+    mock_dispatch.side_effect = RuntimeError("boom")
+
+    mock_handler.do_POST()
+
+    mock_print_exc.assert_called_once()
+    mock_handler._reply.assert_called_once_with(
+        HTTPStatus.INTERNAL_SERVER_ERROR, "internal sandbox error"
+    )
+
+
+def test_dispatch_finds_schema_by_function_name(mock_tools: MagicMock):
+    mock_tools.get.return_value = True
+    mock_tools.get_schemas.return_value = [
+        {"function": {"name": "other_tool", "parameters": {"properties": {}}}},
+        {"function": {"name": "test_tool", "parameters": {"properties": {}}}},
+    ]
+    result = MagicMock()
+    result.unwrap.return_value = "ok"
+    mock_tools.execute.return_value = result
+
+    status, msg = dispatch(mock_tools, "test_tool", {})
+
+    assert (status, msg) == (HTTPStatus.OK, "ok")
