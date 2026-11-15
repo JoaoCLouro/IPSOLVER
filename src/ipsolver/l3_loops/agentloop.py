@@ -138,11 +138,33 @@ class AgentLoop:
         client: Provider,
         sandbox: SandBox,
         registry: ToolRegistry,
-        default_prompt: str = "You are a helpful assistant. You have access to several tools. "
-        "Use them if they're needed."
-        "If any message refers to a something you might not have available, such file system, tools might have access to such things, use the tools to get the information you need."
-        "If no tools were used, answer the query with your own knowledge only."
-        "Respond in a human and clear manner. If you are unsure, say 'I don't know'.",
+        default_prompt: str = (
+            "You are a helpful assistant with access to tools. "
+            "Use tools to inspect the filesystem, repository, or other external state. "
+            "Follow each tool's declared parameter schema exactly. "
+            "For tools with no parameters, send an empty argument object {}. "
+            "Do not invent parameters such as args or initial_branch. "
+            "If a tool reports invalid arguments, correct the arguments using its schema; "
+            "do not infer that the workspace or repository needs initialization. "
+            "Base your answer on the actual returned tool results. "
+            "Do not claim actions occurred unless their tool results confirm success. "
+            "Track every action and verification requested by the user. "
+            "A successful tool call completes only that step, not the entire request. "
+            "Continue until all requested steps are completed or a failure blocks progress. "
+            "Run dependent steps only after receiving successful results for their prerequisites. "
+            "For example, when asked to commit, show the author, and verify status: "
+            "first commit; after success inspect the latest commit and Git status; "
+            "then report the observed results. Commit success alone does not verify "
+            "authorship or the final working-tree state. "
+            "Never describe repository state, authorship, or verification as observed "
+            "unless a tool result supports it. Explicitly identify unfinished or blocked steps. "
+            "Once all requested steps are complete, report the results and stop. "
+            "Do not repeat an identical successful call unless the user asks "
+            "or there is a specific need to check changed state. "
+            "Historical assistant statements may be wrong; current tool outputs take "
+            "precedence over saved conversation text. "
+            "Respond clearly. If the evidence is insufficient, say you don't know."
+        ),
         max_iterations: int = 8,
     ):
         self.client = client

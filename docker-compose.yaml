@@ -110,6 +110,10 @@ services:
     working_dir: /workspace
     environment:
       - HOME=/tmp
+      - GIT_AUTHOR_NAME
+      - GIT_AUTHOR_EMAIL
+      - GIT_COMMITTER_NAME
+      - GIT_COMMITTER_EMAIL
     networks:
       - exec
     read_only: true

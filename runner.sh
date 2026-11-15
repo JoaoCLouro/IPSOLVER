@@ -20,6 +20,25 @@ HOST_GID="$(id -g)"
 export HOST_UID HOST_GID
 mkdir -p workspace
 
+# Use the host user's Git identity for sandbox commits, without changing Git config.
+# Explicit author/committer environment variables take precedence.
+host_git_name=""
+host_git_email=""
+if command -v git >/dev/null; then
+  host_git_name="$(git config user.name 2>/dev/null || true)"
+  host_git_email="$(git config user.email 2>/dev/null || true)"
+fi
+
+if [ -n "$host_git_name" ]; then
+  export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-$host_git_name}"
+  export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-$host_git_name}"
+fi
+
+if [ -n "$host_git_email" ]; then
+  export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-$host_git_email}"
+  export GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-$host_git_email}"
+fi
+
 compose=(docker compose --profile app)
 
 case "${1:-run}" in

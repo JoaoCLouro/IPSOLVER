@@ -1,0 +1,109 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+IDENTITY_VARIABLES = (
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+)
+
+
+@pytest.mark.parametrize(
+    "override,configured", [(False, True), (True, True), (False, False)]
+)
+def test_runner_passes_user_identity_without_changing_git_config(
+    tmp_path, override, configured
+):
+    runner = Path(__file__).resolve().parents[1] / "runner.sh"
+    shutil.copyfile(runner, tmp_path / "runner.sh")
+    executables = tmp_path / "bin"
+    executables.mkdir()
+    docker = executables / "docker"
+    docker.write_text(
+        f"#!{Path(sys.executable).resolve()}\n"
+        "import json, os, sys\n"
+        "if 'run' in sys.argv:\n"
+        f"    print(json.dumps({{key: os.environ.get(key) for key in {IDENTITY_VARIABLES!r}}}))\n"
+    )
+    docker.chmod(0o755)
+    git = executables / "git"
+    git.write_text(
+        f"#!{Path(sys.executable).resolve()}\n"
+        "import sys\n"
+        # Unexpected config writes must fail this test.
+        "assert len(sys.argv) == 3 and sys.argv[1] == 'config'\n"
+        "assert sys.argv[2] in ('user.name', 'user.email')\n"
+        + (
+            "print('Host User' if sys.argv[2] == 'user.name' else 'host@example.invalid')\n"
+            if configured
+            else "sys.exit(1)\n"
+        )
+    )
+    git.chmod(0o755)
+    env = os.environ.copy()
+    for variable in IDENTITY_VARIABLES:
+        env.pop(variable, None)
+    env["PATH"] = str(executables) + os.pathsep + env["PATH"]
+    if override:
+        env.update(
+            GIT_AUTHOR_NAME="Explicit Author",
+            GIT_AUTHOR_EMAIL="author@example.invalid",
+            GIT_COMMITTER_NAME="Explicit Committer",
+            GIT_COMMITTER_EMAIL="committer@example.invalid",
+        )
+
+    result = subprocess.run(
+        ["bash", str(tmp_path / "runner.sh")],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    identity = json.loads(result.stdout)
+
+    if override:
+        assert identity == {key: env[key] for key in IDENTITY_VARIABLES}
+    elif configured:
+        assert identity == {
+            "GIT_AUTHOR_NAME": "Host User",
+            "GIT_AUTHOR_EMAIL": "host@example.invalid",
+            "GIT_COMMITTER_NAME": "Host User",
+            "GIT_COMMITTER_EMAIL": "host@example.invalid",
+        }
+    else:
+        assert all(value is None for value in identity.values())
+
+
+def test_compose_identity_is_used_by_git_tools(tmp_path, monkeypatch):
+    from ipsolver.l2_tools.implementations import git
+
+    monkeypatch.setattr(git, "WORKSPACE_PATH", str(tmp_path))
+    for role in ("AUTHOR", "COMMITTER"):
+        monkeypatch.setenv(f"GIT_{role}_NAME", "Current User")
+        monkeypatch.setenv(f"GIT_{role}_EMAIL", "current@example.invalid")
+    for variable in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        monkeypatch.delenv(variable, raising=False)
+
+    git.git_init()
+    (tmp_path / "example.txt").write_text("example\n")
+    git.git_add(["example.txt"])
+    git.git_commit("Use current user")
+
+    result = subprocess.run(
+        ["git", "log", "-1", "--format=%an|%ae|%cn|%ce"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert result.stdout.strip() == (
+        "Current User|current@example.invalid|Current User|current@example.invalid"
+    )
