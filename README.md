@@ -1,7 +1,7 @@
 # **IPSOLVER**
 
 This is a project for the Software Engineering Methods (Práticas de Engenharia de Software) curricular unit.
-To quicky set it up in your local machine, refer to ###Quick Setup. All documentation including the structure of the project, architetural decisions, and other relevant notes are available below, as well as the original assignment.
+To quicky set it up in your local machine, refer to [Quick Setup](#quick-setup). All documentation including the structure of the project, architetural decisions, and other relevant notes are available below, as well as the original assignment.
 
 ![Python](https://img.shields.io/badge/python-%233670A0.svg?style=for-the-badge&logo=python&logoColor=ffdd54)
 ![uv](https://img.shields.io/badge/uv-%23DE5FE9.svg?style=for-the-badge&logo=uv&logoColor=white)
@@ -13,7 +13,7 @@ To quicky set it up in your local machine, refer to ###Quick Setup. All document
 
 ### Quick Setup
 
-This is a reference for the quick setup of the project. See the below section for details on each step.
+This is a reference for the quick setup of the project. See the below sections for details on each step.
 Please garantee you have docker installed in your machine.
 
 ```bash
@@ -55,7 +55,7 @@ You'll also need to download NLTK in your local environment:
 ```bash
 uv run python -c "import nltk; nltk.download('punkt'); nltk.download('punkt_tab')"
 ```
-See details about this in ###Conversation Memory
+See details about this in [Conversation Memory](#conversation-memory)
 
 ### Virtual Environment
 
