@@ -2,7 +2,6 @@ import json
 import math
 import signal
 import threading
-import traceback
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import FrameType
@@ -49,16 +48,14 @@ def await_connections() -> None:
 # ===============================
 
 
-def dispatch(
-    tools: ToolRegistry, name: str, args: dict[str, object]
-) -> tuple[int, str]:
+def dispatch(tools: ToolRegistry, name: str, args: dict[str, str]) -> tuple[int, str]:
     """
     Dispatches the request to the appropriate action based on the provided name and arguments.
 
     Args:
         tools (ToolRegistry): The registry containing the available tools.
         name (str): The name of the action to execute.
-        args (dict[str, object]): A dictionary of arguments to pass to the action.
+        args (dict[str, str]): A dictionary of arguments to pass to the action.
 
     Returns:
         tuple[int, str]: A tuple containing the HTTP status code and the result or error message.
@@ -71,8 +68,7 @@ def dispatch(
 
     try:
         # Argument conversion needs no lock, only the execution does
-        schemas = cast(dict[str, Any], tools.get_schemas())
-        call_args = coerce_args(schemas[name], args)
+        call_args = coerce_args(tools.get_schemas()[name], args)  # type: ignore
     except ToolExecutionError as e:  # wrong, missing or unexpected arguments
         return HTTPStatus.UNPROCESSABLE_ENTITY, f"invalid arguments for {name}: {e}"
 
@@ -88,33 +84,25 @@ def dispatch(
 def _parse(raw: bytes) -> tuple[str, dict[str, object]]:
     """
     Parses the raw bytes of a request into a function name and its arguments.
-    Expects a JSON object with "name" (str) and "arguments" (object, or a
-    JSON string encoding an object).
+    Expects the request to be a JSON object with "name" and "arguments" keys.
+
+    Args:
+        raw (bytes): The raw bytes of the request.
+
+    Returns:
+        tuple[str, dict[str, object]]: A tuple containing the function name and its arguments.
 
     Raises:
-        ValueError: If the request is malformed (including invalid JSON).
-        TypeError: If the request is malformed (including invalid JSON).
+        TypeError: If the request is malformed.
     """
-    request: object = json.loads(raw)  # JSONDecodeError is a ValueError
+    request: object = json.loads(raw)
     if not isinstance(request, dict):
-        raise TypeError("request body must be a JSON object")
+        raise TypeError("bad request")
     request = cast(dict[str, object], request)
-
     name = request.get("name")
     args = request.get("arguments", {})
-
-    # Tolerate arguments that were serialized twice by the sender
-    if isinstance(args, str):
-        try:
-            args = json.loads(args) if args.strip() else {}
-        except ValueError:
-            raise ValueError("'arguments' is a string but not valid JSON") from None
-
-    if not isinstance(name, str):
-        raise TypeError("'name' must be a string")
-
-    if not isinstance(args, dict):
-        raise TypeError(f"'arguments' must be an object, got {type(args).__name__}")
+    if not isinstance(name, str) or not isinstance(args, dict):
+        raise TypeError("bad request")
     return name, cast(dict[str, object], args)
 
 
@@ -257,12 +245,10 @@ class _Handler(BaseHTTPRequestHandler):
             code (int): The HTTP status code.
             message (str): The message to send in the response body.
         """
-        body = message.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "text/plain")
-        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(message.encode("utf-8"))
 
     def do_GET(self) -> None:
         """
@@ -299,14 +285,9 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length", 0))
             name, args = _parse(self.rfile.read(length))
-        except (TypeError, ValueError) as e:
+        except ValueError:
             return self._reply(
                 HTTPStatus.BAD_REQUEST,
-                f'expected JSON {{"name": str, "arguments": object}}: {e}',
+                'expected JSON {"name": str, "arguments": object}',
             )
-
-        try:
-            self._reply(*dispatch(self.tools, name, args))
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
-            self._reply(HTTPStatus.INTERNAL_SERVER_ERROR, "internal sandbox error")
+        self._reply(*dispatch(self.tools, name, args))  # type: ignore

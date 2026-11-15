@@ -1,8 +1,6 @@
 import json
-import json
 import os
 from enum import Enum
-from http.client import HTTPException
 
 from ipsolver.l1_connection_shell.provider import (
     Message,
@@ -177,38 +175,27 @@ class AgentLoop:
                     role=MessageRole.HARNESS,
                     tool_name=tool_call.name,
                     content=json.dumps(tool_call.arguments),
-                    content=json.dumps(tool_call.arguments),
                 )
-                try:
-                    # Execute the tool in the sandbox and get the result
-                    result = sandbox.query(tool_req).unwrap_or_else(
-                        lambda _, name=tool_call.name: Message(  # type: ignore[misc]
-                            role=MessageRole.SYSTEM,
-                            content=f"Error: Unable to execute tool '{name}' in the sandbox.",
-                        )
+
+                def _format_err(
+                    err: QueryError, tool_name: str = tool_call.name
+                ) -> Message:
+                    return Message(
+                        role=MessageRole.SYSTEM,
+                        content=f"Error: Unable to execute tool '{tool_name}' in the sandbox due to {err.reason}.",
                     )
-                    # Append the result of the tool execution to the messages
-                    messages.append(
-                        Message(
-                            role=MessageRole.HARNESS,
-                            content=result.content,
-                            tool_calls=(tool_call,),
-                        )
+
+                # Execute the tool in the sandbox and get the result
+                result = sandbox.query(tool_req).map_err(_format_err)
+
+                # Append the result of the tool execution to the messages
+                messages.append(
+                    Message(
+                        role=MessageRole.HARNESS,
+                        content=result.content,
+                        tool_calls=(tool_call,),
                     )
-                except TimeoutError as e:
-                    messages.append(
-                        Message(
-                            role=MessageRole.SYSTEM,
-                            content=f"Error: Tool '{tool_call.name}' execution timed out. {e}",
-                        )
-                    )
-                except HTTPException as e:
-                    messages.append(
-                        Message(
-                            role=MessageRole.SYSTEM,
-                            content=f"Error: An unexpected error occurred while executing tool '{tool_call.name}': {e}",
-                        )
-                    )
+                )
 
                 if result.content.startswith("Error:"):
                     tool_errors.append(result)
