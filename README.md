@@ -71,11 +71,13 @@ While in the loop you can prompt the Interface to get an answer back, you can al
 
 ### ENV VARs
 
-A `.env` file can be set to override some configurations in the background:
+An `.env` file can be set to override some configurations in the background:
 
 * You can redefine both the sandbox and ollama url defining your own `SANDBOX_LOCAL_URL` and `OLLAMA_LOCAL_URL`.
 * You can also define the max `context` allowed defining your own `CONTEXT_LENGTH` as well as `token usage` per request with `MAX_TOKENS`.
 * To define the models you want to use with ollama you can set a `OLLAMA_MODEL` var if the model exists it will be downloaded and used
+
+For `git` actions you can also set your a `GIT_AUTHOR_NAME` to be used as the local git user and a `GIT_AUTHOR_EMAIL` for the local git email as well as a `GIT_PASSWORD` matching your credentials or access token.  Make sure this is loaded in an env file so your access token doesn't get leaked
 
 ---
 
