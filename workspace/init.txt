@@ -1,2 +1,0 @@
-Just so the folder exists.
-Required by the sandbox container

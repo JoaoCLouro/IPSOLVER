@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 # Builds the images and opens an interactive harness session.
-# Usage: ./init.sh [run|build|logs|down]    (no argument means run)
+# Usage: ./init.sh [run [MODE]|build|logs|down]
+#   run [MODE]  build and open a session. MODE selects the provider and is one
+#               of the aliases in provider.py: local (default), ollama,
+#               cloud or openrouter
+#   build       build the images without running
+#   logs        follow the logs of all containers
+#   down        stop the stack (the model and workspace volumes are kept)
+# No argument means `run local`.
 
 # Exit on error, treat unset variables as errors, and fail on pipe errors
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")"  # so the compose file, .env and ./workspace resolve
+cd "$(dirname "${BASH_SOURCE[0]}")"  # so the compose file, .env and config/ resolve
 
 die() { echo "init.sh: $*" >&2; exit 1; }
+usage() { die "usage: $0 [run [local|ollama|cloud|openrouter]|build|logs|down]"; }
 
 command -v docker >/dev/null || die "docker is not installed or not on the PATH"
 docker info >/dev/null 2>&1 || die "cannot reach the Docker daemon (is it running, and are you in the docker group?)"
 docker compose version >/dev/null 2>&1 || die "the Docker Compose v2 plugin is missing"
-
-# Sets the UID and GID of the host user, so that files created in the workspace
-# have the same ownership as the host user. This is important for the sandbox
-# container, which creates files in the workspace.
-HOST_UID="$(id -u)"
-HOST_GID="$(id -g)"
-export HOST_UID HOST_GID
-mkdir -p workspace
 
 # Use the host user's Git identity for sandbox commits, without changing Git config.
 # Explicit author/committer environment variables take precedence.
@@ -40,9 +40,23 @@ if [ -n "$host_git_email" ]; then
 fi
 
 compose=(docker compose --profile app)
+command="${1:-run}"
 
-case "${1:-run}" in
+# Only `run` takes a second argument
+if [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$command" != "run" ]; }; then
+  usage
+fi
+
+case "$command" in
   run)
+    mode="$(printf '%s' "${2:-local}" | tr '[:upper:]' '[:lower:]')"
+    case "$mode" in
+      local|ollama|cloud|openrouter) ;;
+      *) die "unknown MODE '${2:-}' (expected local, ollama, cloud or openrouter)" ;;
+    esac
+    export MODE="$mode"
+    echo "init.sh: MODE=$MODE" >&2
+
     "${compose[@]}" build sandbox app
     # `run` attaches the terminal to the harness. Compose starts
     # ollama, the puller and the sandbox first, in depends_on order.
@@ -54,6 +68,6 @@ case "${1:-run}" in
     ;;
   build) "${compose[@]}" build sandbox app ;; # build the images without running
   logs)  exec "${compose[@]}" logs -f ;;      # follow the logs of all containers
-  down)  exec "${compose[@]}" down ;;         # volumes (and so the models) are kept
-  *)     die "usage: $0 [run|build|logs|down]" ;;
+  down)  exec "${compose[@]}" down ;;         # volumes (models and workspace) are kept
+  *)     usage ;;
 esac

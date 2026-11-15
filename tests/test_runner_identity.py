@@ -15,11 +15,12 @@ IDENTITY_VARIABLES = (
 )
 
 
+@pytest.mark.parametrize("mode", [None, "local", "ollama", "cloud", "openrouter"])
 @pytest.mark.parametrize(
     "override,configured", [(False, True), (True, True), (False, False)]
 )
 def test_runner_passes_user_identity_without_changing_git_config(
-    tmp_path, override, configured
+    tmp_path, override, configured, mode
 ):
     runner = Path(__file__).resolve().parents[1] / "runner.sh"
     shutil.copyfile(runner, tmp_path / "runner.sh")
@@ -30,7 +31,8 @@ def test_runner_passes_user_identity_without_changing_git_config(
         f"#!{Path(sys.executable).resolve()}\n"
         "import json, os, sys\n"
         "if 'run' in sys.argv:\n"
-        f"    print(json.dumps({{key: os.environ.get(key) for key in {IDENTITY_VARIABLES!r}}}))\n"
+        f"    identity = {{key: os.environ.get(key) for key in {IDENTITY_VARIABLES!r}}}\n"
+        "    print(json.dumps({'identity': identity, 'mode': os.environ.get('MODE')}))\n"
     )
     docker.chmod(0o755)
     git = executables / "git"
@@ -60,14 +62,16 @@ def test_runner_passes_user_identity_without_changing_git_config(
         )
 
     result = subprocess.run(
-        ["bash", str(tmp_path / "runner.sh")],
+        ["bash", str(tmp_path / "runner.sh"), *(["run", mode] if mode else [])],
         cwd=tmp_path,
         env=env,
         capture_output=True,
         text=True,
         check=True,
     )
-    identity = json.loads(result.stdout)
+    payload = json.loads(result.stdout)
+    assert payload["mode"] == (mode or "local")
+    identity = payload["identity"]
 
     if override:
         assert identity == {key: env[key] for key in IDENTITY_VARIABLES}
