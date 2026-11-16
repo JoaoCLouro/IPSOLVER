@@ -244,24 +244,110 @@ def _validate_remote(remote: str) -> None:
 
 
 @registry.register
-def git_status() -> str:
+def git_init() -> str:
     """
-    Show the current branch and changed files in the workspace repository.
+    Initialize a Git repository in the configured workspace.
+
+    Use main as the initial branch for a new repository. Reinitializing an
+    existing repository preserves its history and does not switch branches.
+    This does not create a commit, configure an author, or add a remote.
 
     Returns:
-        Git status output, including staged and unstaged changes.
+        Git's initialization or reinitialization message.
 
     Raises:
-        RuntimeError: If the workspace is not a usable Git repository.
+        RuntimeError: If Git cannot initialize the repository.
         TimeoutError: If Git does not finish within 15 seconds.
+        OSError: If Git cannot be started or the workspace cannot be accessed.
 
     Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+        The workspace directory must already exist. Git failures propagate
+        to the caller; HTTP(S) URL credentials are redacted.
     """
 
-    return _run_git(["status", "--short", "--branch"]) or "Working tree is clean."
+    return _run_git(["init", "-b", "main"])
+
+
+@registry.register
+def git_status() -> str:
+    """
+    Report repository state in plain language alongside raw Git status output.
+
+    A successful result confirms that a Git working tree already exists and
+    does not need initialization. A repository with no commits is initialized;
+    untracked files are not evidence of a missing repository. This only reads
+    state and does not initialize, stage, or commit anything.
+
+    Returns:
+        Repository confirmation, current branch or detached HEAD state, commit
+        availability, and staged, unstaged, untracked, or conflicted paths.
+        Includes the raw porcelain-v2 status output for reference.
+
+    Raises:
+        RuntimeError: If Git status fails, for example because the workspace
+            is outside a Git working tree or Git denies access.
+        TimeoutError: If Git does not finish within 15 seconds.
+        OSError: If Git cannot be started or the workspace cannot be accessed.
+
+    Note:
+        Uses Git's machine-readable porcelain-v2 branch headers to distinguish
+        an initialized repository without commits from an actual Git failure.
+    """
+
+    raw = _run_git(["status", "--porcelain=v2", "--branch"])
+
+    summary = [
+        "Git repository detected. It is already initialized; git_init is not needed."
+    ]
+    changes: list[str] = []
+
+    for line in raw.splitlines():
+        if line.startswith("# branch.head "):
+            branch = line.removeprefix("# branch.head ")
+
+            if branch == "(detached)":
+                summary.append("Detached HEAD: no branch is currently checked out.")
+            else:
+                summary.append(f"Current branch: {branch}.")
+
+        elif line.startswith("# branch.oid "):
+            commit = line.removeprefix("# branch.oid ")
+
+            if commit == "(initial)":
+                summary.append(
+                    "No commits have been created yet. This is not an initialization error."
+                )
+            else:
+                summary.append(f"Current commit: {commit}.")
+
+        elif line.startswith("? "):
+            changes.append(f"Untracked file: {line[2:]}")
+
+        elif line.startswith("u "):
+            path = line.split(" ", 10)[10]
+            changes.append(f"Unresolved conflict: {path}")
+
+        elif line.startswith(("1 ", "2 ")):
+            fields = line.split(" ", 8 if line.startswith("1 ") else 9)
+            status = fields[1]
+            path = fields[-1]
+
+            if line.startswith("2 "):
+                target, _, original = path.partition("\t")
+                path = f"{original} -> {target}"
+
+            if status[0] != ".":
+                changes.append(f"Staged change ({status[0]}): {path}")
+
+            if status[1] != ".":
+                changes.append(f"Unstaged change ({status[1]}): {path}")
+
+    summary.extend(
+        changes or ["Working tree is clean: no staged, unstaged, or untracked changes."]
+    )
+    summary.extend(["", "Raw Git status (porcelain v2):", raw])
+
+    return "\n".join(summary)
 
 
 @registry.register

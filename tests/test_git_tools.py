@@ -39,6 +39,20 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+def test_git_init_creates_repository_with_main_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(git, "WORKSPACE_PATH", str(tmp_path))
+
+    result = git.git_init()
+
+    assert result
+    assert (tmp_path / ".git").is_dir()
+    assert run_git_at(tmp_path, "rev-parse", "--is-inside-work-tree") == "true"
+    assert run_git_at(tmp_path, "symbolic-ref", "--short", "HEAD") == "main"
+    assert run_git_at(tmp_path, "ls-files") == ""
+
+
 def test_git_diff_distinguishes_working_and_staged_changes(repository):
     assert "+working" in git.git_diff()
     assert "+staged" in git.git_diff(staged=True)
@@ -456,3 +470,53 @@ def test_git_tools_loaded_once_with_shared_registry():
             if schema["function"]["name"] == name
         ]
         assert len(schemas) == 1
+
+
+def test_status_explains_initialized_repository_without_commits(tmp_path, monkeypatch):
+    monkeypatch.setattr(git, "WORKSPACE_PATH", str(tmp_path))
+    git.git_init()
+    (tmp_path / "init.txt").write_text("example\n")
+
+    output = git.git_status()
+
+    assert "Git repository detected." in output
+    assert "git_init is not needed" in output
+    assert "Current branch: main." in output
+    assert "No commits have been created yet." in output
+    assert "Untracked file: init.txt" in output
+    assert "# branch.oid (initial)" in output
+    assert "Raw Git status" in output
+    assert "Working tree is clean" not in output
+
+
+def test_status_explains_staged_and_unstaged_changes(repository):
+    output = git.git_status()
+
+    assert "Current commit:" in output
+    assert "Staged change (M): example.txt" in output
+    assert "Unstaged change (M): example.txt" in output
+    assert "No commits have been created" not in output
+
+
+def test_status_reports_clean_detached_repository(repository):
+    run_git_at(repository, "reset", "--hard", "HEAD")
+    run_git_at(repository, "switch", "--detach", "HEAD")
+
+    output = git.git_status()
+
+    assert "Detached HEAD" in output
+    assert "Working tree is clean" in output
+
+
+def test_status_reports_missing_repository_as_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(git, "WORKSPACE_PATH", str(tmp_path))
+
+    with pytest.raises(RuntimeError, match="not a git repository"):
+        git.git_status()
+
+
+def test_status_explains_staged_rename(repository):
+    run_git_at(repository, "reset", "--hard", "HEAD")
+    run_git_at(repository, "mv", "example.txt", "renamed.txt")
+
+    assert "Staged change (R): example.txt -> renamed.txt" in git.git_status()
