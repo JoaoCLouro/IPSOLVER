@@ -1,11 +1,14 @@
 import enum
 import json
+import logging
 import os
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 import httpx
 from ollama import ChatResponse, Client, ResponseError
@@ -382,7 +385,9 @@ class Provider:
                 json.dumps(o, sort_keys=True, default=str).encode()
             ).hexdigest()[:8]
 
-        print("[DEBUG] tools", _h(tool_schemas), "msgs", [_h(m) for m in wire_messages])
+        logger.debug(
+            "tools %s msgs %s", _h(tool_schemas), [_h(m) for m in wire_messages]
+        )
 
         # Use the Ollama client to send the message
         assert self._client is not None

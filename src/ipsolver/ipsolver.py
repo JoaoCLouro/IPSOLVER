@@ -1,3 +1,4 @@
+import logging
 import os.path
 import sys
 from enum import Enum
@@ -37,6 +38,18 @@ def main():
         # default to harness if first arg is a flag or empty
         mode = "harness"
         flags = set(args)
+
+    debug_mode = "--debug" in flags
+    logging.basicConfig(
+        level=logging.DEBUG if debug_mode else logging.WARNING,
+        stream=sys.stderr,
+    )
+
+    # this is for these libraries to be silent unless critial bugs appeared
+    # can be removed, --debug mode will be + bloated but with + info
+    if debug_mode:
+        logging.getLogger("httpcore").setLevel(logging.WARNING)
+        logging.getLogger("httpx").setLevel(logging.WARNING)
 
     if mode == "harness":
         no_ui = (
