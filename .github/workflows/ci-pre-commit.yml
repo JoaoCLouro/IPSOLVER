@@ -67,6 +67,9 @@ jobs:
       - name: Run Ruff Format Check
         run: uv run ruff format --check .
 
+      - name: Run Mypy Type Check
+        run: uv run --frozen mypy
+
   # =================
   # Job 3: Test Suite
   # =================
@@ -94,6 +97,10 @@ jobs:
 
       - name: Install Project Dependencies
         run: uv sync --frozen --dev
+
+      # Install NLTK data required for tests
+      - name: Download NLTK data
+        run: uv run python -c "import nltk; nltk.download('punkt_tab')"
 
       - name: Run Pytest with Coverage
         run: uv run pytest --cov=. --cov-report=xml

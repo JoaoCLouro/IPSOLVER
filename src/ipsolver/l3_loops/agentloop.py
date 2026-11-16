@@ -1,25 +1,120 @@
 import json
-import os
-
-from pydantic import BaseModel, ValidationError
+from enum import Enum
+from typing import Any
 
 from ipsolver.l1_connection_shell.provider import (
     Message,
     MessageRole,
     Provider,
-    QueryError,
     SandBox,
 )
 from ipsolver.l2_tools.registry import ToolRegistry
 
-CHAT_ENDPOINT = os.getenv("OLLAMA_CHAT_ENDPOINT", "/api/chat")
+_FILESYSTEM_TOOLS = frozenset(
+    {
+        "read_file",
+        "write_file",
+        "delete_file",
+        "create_file",
+        "create_directory",
+        "delete_directory",
+        "list_files_under_dir",
+        "list_directories_under_dir",
+        "file_system_under_dir",
+    }
+)
+_SHELL_TOOLS = frozenset({"run_command"})
+
+# Substring matches on the lowercased user input. A false positive only adds
+# tools, so these can be loose.
+_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "git": (
+        "git",
+        "commit",
+        "branch",
+        "merge",
+        "stash",
+        "push",
+        "pull",
+        "fetch",
+        "diff",
+        "blame",
+        "revert",
+        "rebase",
+        "checkout",
+        "repo",
+        "remote",
+        "conflict",
+        "staged",
+        "unstage",
+    ),
+    "filesystem": (
+        "file",
+        "folder",
+        "dir",
+        "path",
+        "workspace",
+        "read",
+        "write",
+        "create",
+        "delete",
+        "remove",
+        "list",
+        "content",
+        "save",
+        "open",
+    ),
+    "shell": (
+        "run",
+        "execute",
+        "command",
+        "shell",
+        "terminal",
+        "bash",
+        "script",
+        "install",
+        "build",
+        "test",
+        "python",
+        "npm",
+        "make",
+    ),
+}
 
 
-class AnalysisResponse(BaseModel):
-    summary: str
-    confidence_score: float
-    tags: list[str]
-    is_actionable: bool
+def _tool_group(name: str) -> str | None:
+    if name.startswith("git_"):
+        return "git"
+    if name in _FILESYSTEM_TOOLS:
+        return "filesystem"
+    if name in _SHELL_TOOLS:
+        return "shell"
+    return None  # unknown (e.g. newly added) tools are never filtered out
+
+
+def select_schemas(
+    schemas: list[dict[str, Any]], user_input: str
+) -> list[dict[str, Any]]:
+    """
+    Returns only the tool schemas relevant to the user's request, in their
+    original order. Order and content stay identical for the same input, so
+    the model's prompt prefix stays cacheable across loop iterations.
+
+    If no keyword matches, every tool is returned rather than guessing.
+    """
+    text = user_input.lower()
+    wanted = {
+        group
+        for group, words in _KEYWORDS.items()
+        if any(word in text for word in words)
+    }
+    if not wanted:
+        return schemas
+    return [
+        s
+        for s in schemas
+        if (group := _tool_group(s["function"]["name"])) is None or group in wanted
+    ]
 
 
 class ContextLimitExceededError(Exception):
@@ -30,22 +125,54 @@ class ContextLimitExceededError(Exception):
         self.message = message
 
 
+class AgentDecision(str, Enum):
+    EXECUTE_TOOL = "EXECUTE_TOOL"
+    EXIT_LOOP = "EXIT_LOOP"
+    CONTINUE_LOOP = "CONTINUE_LOOP"
+    ERROR = "ERROR"
+
+
 class AgentLoop:
     def __init__(
         self,
         client: Provider,
         sandbox: SandBox,
         registry: ToolRegistry,
-        default_prompt: str = "You are a helpful assistant. Use tools when they help answer the question. After evaluating tools and closing your </think> tag, you MUST always output a final conversational response to the user. Respond in a human and clear manner. If you are unsure about the answer, you should say 'I don't know'.",
-        max_iterations: int = 5,
-        max_tokens: int = 8192,
+        default_prompt: str = (
+            "You are a helpful assistant with access to tools. "
+            "Use tools to inspect the filesystem, repository, or other external state. "
+            "Follow each tool's declared parameter schema exactly. "
+            "For tools with no parameters, send an empty argument object {}. "
+            "Do not invent parameters such as args or initial_branch. "
+            "If a tool reports invalid arguments, correct the arguments using its schema; "
+            "do not infer that the workspace or repository needs initialization. "
+            "Base your answer on the actual returned tool results. "
+            "Do not claim actions occurred unless their tool results confirm success. "
+            "Track every action and verification requested by the user. "
+            "A successful tool call completes only that step, not the entire request. "
+            "Continue until all requested steps are completed or a failure blocks progress. "
+            "Run dependent steps only after receiving successful results for their prerequisites. "
+            "For example, when asked to commit, show the author, and verify status: "
+            "first commit; after success inspect the latest commit and Git status; "
+            "then report the observed results. Commit success alone does not verify "
+            "authorship or the final working-tree state. "
+            "Never describe repository state, authorship, or verification as observed "
+            "unless a tool result supports it. Explicitly identify unfinished or blocked steps. "
+            "Once all requested steps are complete, report the results and stop. "
+            "Do not repeat an identical successful call unless the user asks "
+            "or there is a specific need to check changed state. "
+            "Historical assistant statements may be wrong; current tool outputs take "
+            "precedence over saved conversation text. "
+            "Respond clearly. If the evidence is insufficient, say you don't know."
+        ),
+        max_iterations: int = 8,
     ):
         self.client = client
         self.sandbox = sandbox
         self.registry = registry
         self.default_prompt = default_prompt
+        # NOTE: Default prompt is integrated into the REPL history as a system message at the start of each session.
         self.max_iterations = max_iterations
-        self.max_tokens = max_tokens
 
     def run(self, user_input: str, history: list[Message]) -> Message:
         """
@@ -58,90 +185,78 @@ class AgentLoop:
         Returns:
             Message: The final response generated by the agent loop.
         """
-        messages = history if history else []
+        messages = history.copy()
         messages.append(Message(role=MessageRole.USER, content=user_input))
-        schemas = self.registry.get_schemas()
+        schemas = select_schemas(self.registry.get_schemas(), user_input)
 
-        for _ in range(self.max_iterations):
-            try:
-                response = self.client.query(messages, schemas).unwrap_or_else(
-                    # Retry query once if the first attempt fails
-                    lambda _, messages=messages: self.client.query(
-                        messages,
-                        schemas,
-                    ).unwrap_or_else(
-                        # If the second attempt also fails, return an error message
-                        lambda _: Message(
-                            role=MessageRole.SYSTEM,
-                            content="Error: Unable to generate a response after retrying.",
-                        )
-                    )
+        for iteration in range(1, self.max_iterations + 1):
+            print(f"[DEBUG]: iteration {iteration}/{self.max_iterations}")
+            response = self.client.query(messages, schemas).unwrap_or_else(
+                lambda _: Message(
+                    role=MessageRole.SYSTEM,
+                    content="Error: Unable to generate a response.",
+                    finish_reason="error",
                 )
+            )
+            messages.append(response)
 
-            except QueryError as e:
+            try:
+                decision = AgentLoop._process_agent_turn(response)
+            except ContextLimitExceededError as e:
                 return Message(
                     role=MessageRole.SYSTEM,
-                    content=f"Error occurred while querying the client: {e}",
+                    content=f"Error: {e.message}",
+                    finish_reason="length",
                 )
-            messages.append(Message(role=MessageRole.HARNESS, content=str(response)))
-            # Process the response and determine if a tool needs to be invoked
 
-            action = self._process_agent_turn(response)
-            if action == "EXECUTE_TOOL":
+            if decision == AgentDecision.EXECUTE_TOOL:
                 messages = self._execute_tools(
                     response, self.registry, self.sandbox, messages
                 )
-            elif "RETRY_SCHEMA" in action:
-                # If the schema validation fails, we can log the issue and continue
-                messages.append(
-                    Message(
-                        role=MessageRole.SYSTEM,
-                        content=f"Schema validation failed due to {action.split('RETRY_SCHEMA: ')[-1]}",
-                    )
-                )
-            elif action == "EXIT_LOOP":
-                break
+            else:  # EXIT_LOOP or ERROR: the reply is the final message
+                return response
 
-            # Return the final response after processing
-        return (
-            messages[-1]
-            if messages
-            else Message(
-                role=MessageRole.HARNESS,
-                content="Command executed successfully, but no response was generated.",
+        # Out of iterations: ask once more without tools so the user gets a summary
+        print("[DEBUG]: iteration limit reached, requesting a final answer")
+        return self.client.query(messages, []).unwrap_or_else(
+            lambda _: Message(
+                role=MessageRole.SYSTEM,
+                content=f"Error: no final answer after {self.max_iterations} rounds.",
+                finish_reason="error",
             )
         )
 
     @staticmethod
-    def _process_agent_turn(response: Message) -> str:
+    def _process_agent_turn(response: Message) -> AgentDecision:
         """
         Processes the agent's response and determines the next action.
 
-        Args:
-            response (Message): The response from the agent.
-
-        Returns:
-            str: The next action to take based on the response.
+        Raises:
+            ContextLimitExceededError: IF the response was too large for the token limit
         """
-        if response.finish_reason == "length":
-            raise ContextLimitExceededError(
-                "The response exceeded the maximum token limit."
-            )
 
-        if response.finish_reason == "stop" or response.finish_reason == "load":
-            if response.tool_calls:
-                return "EXECUTE_TOOL"
+        finis_reason = getattr(response, "finish_reason", None)
+        print(f"[DEBUG]: parsing {finis_reason}")
 
-            validation_result, validation_message = AgentLoop._validate_response_schema(
-                response.content
-            )
+        if getattr(response, "tool_calls", None):
+            print("[DEBUG]: tool call trigger sent")
+            return AgentDecision.EXECUTE_TOOL
 
-            if not validation_result:
-                return f"RETRY_SCHEMA: {validation_message}"
-
-            return "EXIT_LOOP"
-
-        return "CONTINUE_LOOP"
+        # Check for finish_reason in the response to determine if the loop should exit
+        match finis_reason:
+            case "stop" | "load":
+                print("[DEBUG]: loop exit trigger sent")
+                return AgentDecision.EXIT_LOOP
+            case "length":
+                raise ContextLimitExceededError(
+                    "The response exceeded the maximum token limit."
+                )
+            case "error":
+                return AgentDecision.ERROR
+            case _:
+                # Not used in the current implementation, but could be useful for future extensions
+                print("[DEBUG]: invalid finish_reason sent")
+                return AgentDecision.EXIT_LOOP
 
     @staticmethod
     def _execute_tools(
@@ -150,70 +265,28 @@ class AgentLoop:
         sandbox: SandBox,
         messages: list[Message],
     ) -> list[Message]:
-        """
-        Executes the tools specified in the agent's response.
-
-        Args:
-            response (Message): The response from the agent containing tool calls.
-            registry (ToolRegistry): The registry containing available tools.
-            sandbox (SandBox): The sandbox environment to execute tools.
-            messages (list[Message]): The current conversation messages.
-
-        Returns:
-            list[Message]: Updated list of messages after executing tools.
-        """
         for tool_call in response.tool_calls:
-            tool = registry.get(tool_call.name)
-            if tool:
+            if registry.get(tool_call.name) is None:
+                content = f"Error: Tool '{tool_call.name}' not found in the registry."
+            else:
                 tool_req = Message(
                     role=MessageRole.HARNESS,
                     tool_name=tool_call.name,
-                    content=str(tool_call.arguments),
+                    content=json.dumps(tool_call.arguments),
                 )
-                # Execute the tool in the sandbox and get the result
-                result = sandbox.query(tool_req).unwrap_or_else(
-                    lambda _, name=tool_call.name: Message(
-                        role=MessageRole.SYSTEM,
-                        content=f"Error: Unable to execute tool '{name}' in the sandbox.",
+                content = (
+                    sandbox.query(tool_req)
+                    .unwrap_or_else(
+                        lambda err, name=tool_call.name: Message(  # type: ignore[misc]
+                            role=MessageRole.SYSTEM,
+                            content=f"Error: tool '{name}' failed ({err.error_code}): {err.reason}",
+                        )
                     )
+                    .content
                 )
-                # Append the result of the tool execution to the messages
-                messages.append(
-                    Message(
-                        role=MessageRole.HARNESS,
-                        content=result.content,
-                        tool_calls=(tool_call,),
-                    )
+            messages.append(
+                Message(
+                    role=MessageRole.SANDBOX, content=content, tool_name=tool_call.name
                 )
-
-            else:
-                messages.append(
-                    Message(
-                        role=MessageRole.SYSTEM,
-                        content=f"Error: Tool '{tool_call.name}' not found in the registry.",
-                    )
-                )
-
+            )
         return messages
-
-    @staticmethod
-    def _validate_response_schema(content: str | None) -> tuple[bool, str]:
-        """
-        Validates the schema of the agent's response content.
-
-        Args:
-            content (str | None): The content of the agent's response.
-
-        Returns:
-            bool: True if the schema is valid, False otherwise.
-        """
-        try:
-            response = json.loads(content) if content else {}  # type: ignore
-            AnalysisResponse(**response)  # type: ignore
-            return True, "Schema validation successful."
-
-        except json.JSONDecodeError:
-            return False, "Invalid JSON format in the response content."
-
-        except ValidationError:
-            return False, "Response content does not match the expected schema."

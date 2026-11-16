@@ -1,9 +1,0 @@
-OLLAMA_MODEL = "qwen3:1.7b"
-HOST_UID = 1000
-HOST_GID = 1000
-
-OLLAMA_LOCAL_URL = "http://localhost:11434"
-SANDBOX_LOCAL_URL = "http://sandbox:8080"
-
-MAX_TOKENS = 8192
-MODE = "local"

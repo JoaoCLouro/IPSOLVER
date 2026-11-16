@@ -16,7 +16,11 @@ def remember(key: str, fact: str) -> str:
         fact: The clear, complete information to retain (e.g., 'Name is Bob').
 
     Returns:
-        A string confirming the memory was successfully saved, or an error message if the key exists.
+        A confirmation string, or an error string if the exact key exists.
+
+    Raises:
+        ValidationError: If supplied fields fail record validation.
+        OSError: If the memory file cannot be written.
     """
     try:
         store.remember(key, fact)
@@ -35,7 +39,10 @@ def forget(key: str) -> str:
         key: The unique identifier of the memory to delete (e.g., 'user_name').
 
     Returns:
-        A string confirming the memory was successfully deleted, or an error message if the key was not found.
+        A confirmation string, or an error string if the exact key was not found.
+
+    Raises:
+        OSError: If the updated memory file cannot be written.
     """
     if store.forget(key):
         return f"Successfully forgot the fact associated with the key '{key}'."
@@ -49,10 +56,14 @@ def recall(query: str) -> str:
     Use this tool when you need to recall context about the user or project that isn't already in your system prompt, or to find specific details you were previously asked to remember.
 
     Args:
-        query: A specific substring or keyword to search for within the stored keys and facts.
+        query: Case-insensitive substring to search for in titles and fact text.
+            Surrounding whitespace is ignored; an empty query matches all records.
 
     Returns:
-        A formatted string containing all matching memories, or a message indicating no matches were found.
+        Formatted matching memories, or a message indicating no matches.
+
+    Raises:
+        AttributeError: If query or returned records lack the expected attributes.
     """
     memories_recalled = store.recall(query)
 
