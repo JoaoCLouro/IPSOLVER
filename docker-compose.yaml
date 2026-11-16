@@ -110,7 +110,6 @@ services:
     working_dir: /workspace
     environment:
       - HOME=/tmp
-      # With a read-only filesystem git cannot persist a config identity
       - GIT_AUTHOR_NAME=${GIT_AUTHOR_NAME:-sandbox_agent}
       - GIT_AUTHOR_EMAIL=${GIT_AUTHOR_EMAIL:-sandbox@localhost}
       - GIT_COMMITTER_NAME=${GIT_AUTHOR_NAME:-sandbox_agent}
