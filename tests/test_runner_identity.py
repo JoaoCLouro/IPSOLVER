@@ -7,20 +7,18 @@ from pathlib import Path
 
 import pytest
 
-IDENTITY_VARIABLES = (
-    "GIT_AUTHOR_NAME",
-    "GIT_AUTHOR_EMAIL",
-    "GIT_COMMITTER_NAME",
-    "GIT_COMMITTER_EMAIL",
-)
+IDENTITY_VARIABLES = {
+    "GIT_AUTHOR_NAME": "Dotenv Author",
+    "GIT_AUTHOR_EMAIL": "author@example.invalid",
+    "GIT_COMMITTER_NAME": "Dotenv Committer",
+    "GIT_COMMITTER_EMAIL": "committer@example.invalid",
+}
 
 
 @pytest.mark.parametrize("mode", [None, "local", "ollama", "cloud", "openrouter"])
-@pytest.mark.parametrize(
-    "override,configured", [(False, True), (True, True), (False, False)]
-)
+@pytest.mark.parametrize("override", [True, False])
 def test_runner_passes_user_identity_without_changing_git_config(
-    tmp_path, override, configured, mode
+    tmp_path, override, mode
 ):
     runner = Path(__file__).resolve().parents[1] / "runner.sh"
     shutil.copyfile(runner, tmp_path / "runner.sh")
@@ -42,13 +40,11 @@ def test_runner_passes_user_identity_without_changing_git_config(
         # Unexpected config writes must fail this test.
         "assert len(sys.argv) == 3 and sys.argv[1] == 'config'\n"
         "assert sys.argv[2] in ('user.name', 'user.email')\n"
-        + (
-            "print('Host User' if sys.argv[2] == 'user.name' else 'host@example.invalid')\n"
-            if configured
-            else "sys.exit(1)\n"
-        )
+        # Host git config must never be a source of identity.
+        "sys.exit(1)\n"
     )
     git.chmod(0o755)
+
     env = os.environ.copy()
     for variable in IDENTITY_VARIABLES:
         env.pop(variable, None)
@@ -59,6 +55,10 @@ def test_runner_passes_user_identity_without_changing_git_config(
             GIT_AUTHOR_EMAIL="author@example.invalid",
             GIT_COMMITTER_NAME="Explicit Committer",
             GIT_COMMITTER_EMAIL="committer@example.invalid",
+        )
+    if IDENTITY_VARIABLES:
+        (tmp_path / ".env").write_text(
+            "".join(f"{k}={v}\n" for k, v in IDENTITY_VARIABLES.items())
         )
 
     result = subprocess.run(
@@ -75,13 +75,6 @@ def test_runner_passes_user_identity_without_changing_git_config(
 
     if override:
         assert identity == {key: env[key] for key in IDENTITY_VARIABLES}
-    elif configured:
-        assert identity == {
-            "GIT_AUTHOR_NAME": "Host User",
-            "GIT_AUTHOR_EMAIL": "host@example.invalid",
-            "GIT_COMMITTER_NAME": "Host User",
-            "GIT_COMMITTER_EMAIL": "host@example.invalid",
-        }
     else:
         assert all(value is None for value in identity.values())
 
