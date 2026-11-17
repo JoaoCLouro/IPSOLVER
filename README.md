@@ -88,7 +88,10 @@ In this way you only need to download the release and all the dependencies come 
 In this project, a `runner.sh` file is available and it automates the building of the docker files and calling of the project modes and containers as well as serving ollama and running the actual program.
 Available args for the this files execution are the following:
 
+* `./runner.sh`: Default value. Builds all containers and starts the interactive Textual TUI (`IPSolver`).
+* `./runner.sh --no-ui` (or `--debug`): Runs the project in classic terminal REPL debug mode.
 * `./runner.sh run`: Default value (run is not required if this mode in intended). Builds all the containers and runs the harness loops.
+* `./runner.sh run [MODE]`: Builds and opens a session with a specific mode (e.g., `local`, `ollama`, `cloud`, `openrouter`), with optional flags like `--no-ui`.
 * `./runner.sh log`: Outputs a report on the containers usage (similar to docker logs)
 * `./runner.sh down`: Stops the containers keeping their volumes and the models pulled to Ollama (if the case)
 * `./runner.sh build`: Simply build all containers without serving the application

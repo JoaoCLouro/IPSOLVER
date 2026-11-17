@@ -1,0 +1,244 @@
+/* ==========================================================================
+   IPSolver Stylesheet (Double Borders)
+   ========================================================================== */
+
+Screen {
+    layout: vertical;
+    background: $background;
+    color: $foreground;
+}
+
+/* --------------------------------------------------------------------------
+   Header Bar
+   -------------------------------------------------------------------------- */
+
+#custom_header {
+    height: 3;
+    width: 1fr;
+    background: $panel;
+    border: double $primary;
+    padding: 0 1;
+    margin: 0 1;
+    align-vertical: middle;
+}
+
+#header_title {
+    width: auto;
+    color: $primary;
+    text-style: bold;
+}
+
+#header_subtitle {
+    width: 1fr;
+    color: $secondary;
+    margin-left: 1;
+}
+
+#header_health {
+    width: auto;
+    color: $foreground;
+    margin-right: 2;
+}
+
+#header_clock {
+    width: auto;
+    color: $accent;
+    text-style: bold;
+}
+
+/* --------------------------------------------------------------------------
+   Main Workspace
+   -------------------------------------------------------------------------- */
+
+Screen > Horizontal {
+    height: 1fr;
+    width: 1fr;
+    padding: 0 1;
+}
+
+#main_area {
+    width: 1fr;
+    height: 1fr;
+}
+
+#chat_log {
+    width: 1fr;
+    height: 1fr;
+    background: $surface;
+    color: $foreground;
+    border: double $primary;
+    border-title-color: $primary;
+    border-title-background: $background;
+    border-title-style: bold;
+    border-title-align: left;
+    padding: 1 2;
+    scrollbar-gutter: stable;
+    scrollbar-color: $primary-muted;
+    scrollbar-color-hover: $primary;
+    scrollbar-color-active: $accent;
+    scrollbar-background: $panel;
+}
+
+#chat_log:focus {
+    border: double $accent;
+    border-title-color: $accent;
+}
+
+/* --------------------------------------------------------------------------
+   Input Row & Stop Control
+   -------------------------------------------------------------------------- */
+
+#input_area {
+    height: 3;
+    width: 1fr;
+    margin-top: 0;
+    align-vertical: middle;
+}
+
+#chat_input {
+    width: 1fr;
+    height: 3;
+    background: $surface;
+    color: $foreground;
+    border: double $secondary-muted;
+    padding: 0 1;
+}
+
+#chat_input:focus {
+    border: double $primary;
+    background: $surface;
+}
+
+#chat_input:disabled {
+    border: double $primary-muted;
+    background: $panel;
+    color: $text-muted;
+}
+
+#chat_input > .input--placeholder {
+    color: $text-muted;
+    text-style: italic;
+}
+
+#chat_input > .input--cursor {
+    background: $primary;
+    color: $background;
+}
+
+#stop_btn {
+    display: none;
+    width: 10;
+    min-width: 10;
+    height: 3;
+    margin-left: 1;
+    background: $surface;
+    color: $error;
+    border: double $error;
+    text-style: bold;
+    content-align: center middle;
+}
+
+#stop_btn.visible {
+    display: block;
+}
+
+#stop_btn:hover {
+    background: $error;
+    color: $background;
+    border: double $error;
+}
+
+#stop_btn:focus {
+    border: double $secondary;
+}
+
+/* --------------------------------------------------------------------------
+   History Drawer
+   -------------------------------------------------------------------------- */
+
+#history_drawer {
+    display: none;
+    width: 34;
+    height: 1fr;
+    margin-left: 1;
+    background: $panel;
+    color: $foreground;
+    border: double $secondary;
+    border-title-color: $secondary;
+    border-title-background: $background;
+    border-title-style: bold;
+    border-title-align: left;
+    padding: 1;
+    scrollbar-color: $secondary-muted;
+    scrollbar-color-hover: $secondary;
+    scrollbar-background: $surface;
+}
+
+#history_drawer.visible {
+    display: block;
+}
+
+#history_drawer:focus-within {
+    border: double $accent;
+    border-title-color: $accent;
+}
+
+.drawer_title {
+    width: 1fr;
+    color: $secondary;
+    text-style: bold;
+    padding-bottom: 1;
+    margin-bottom: 1;
+    border-bottom: double $secondary-muted;
+}
+
+.history_item {
+    width: 1fr;
+    height: auto;
+    min-height: 3;
+    margin-bottom: 1;
+    padding: 0 1;
+    background: $surface;
+    color: $foreground;
+    border: double $primary-muted;
+    content-align: left middle;
+}
+
+.history_item:hover {
+    background: $boost;
+    color: $primary;
+    border: double $primary;
+    text-style: bold;
+}
+
+.history_item:focus {
+    background: $boost;
+    color: $accent;
+    border: double $accent;
+}
+
+/* --------------------------------------------------------------------------
+   Footer Keybindings Bar
+   -------------------------------------------------------------------------- */
+
+Footer {
+    height: 2;
+    background: $panel;
+    color: $foreground;
+    border-top: double $primary-muted;
+}
+
+FooterKey {
+    background: $panel;
+    color: $text-muted;
+}
+
+FooterKey > .footer-key--key {
+    background: $surface;
+    color: $primary;
+    text-style: bold;
+}
+
+FooterKey > .footer-key--description {
+    color: $primary;
+}

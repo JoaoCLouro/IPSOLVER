@@ -21,10 +21,16 @@ docker info >/dev/null 2>&1 || die "cannot reach the Docker daemon (is it runnin
 docker compose version >/dev/null 2>&1 || die "the Docker Compose v2 plugin is missing"
 
 compose=(docker compose --profile app)
+
+# default command => run local with UI
+if [[ "${1:-}" == -* ]]; then
+  set -- "run" "local" "$@"
+fi
+
 command="${1:-run}"
 
-# Only `run` takes a second argument
-if [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$command" != "run" ]; }; then
+# Only `run` takes a second argument (unless extra flags are passed)
+if [ "$#" -gt 3 ] || { [ "$#" -gt 2 ] && [ "$command" != "run" ]; }; then
   usage
 fi
 
@@ -32,7 +38,15 @@ case "$command" in
   run)
     mode="$(printf '%s' "${2:-local}" | tr '[:upper:]' '[:lower:]')"
     case "$mode" in
-      local|ollama|cloud|openrouter) ;;
+      local|ollama|cloud|openrouter)
+        # Shift past command and mode so any remaining flags (like --no-ui) get passed to app
+        shift 2 || true
+        ;;
+      -*|'')
+        # If second arg is a flag or omitted, default mode to local and shift past command only
+        mode="local"
+        shift 1 || true
+        ;;
       *) die "unknown MODE '${2:-}' (expected local, ollama, cloud or openrouter)" ;;
     esac
     export MODE="$mode"
@@ -42,9 +56,9 @@ case "$command" in
     # `run` attaches the terminal to the harness. Compose starts
     # ollama, the puller and the sandbox first, in depends_on order.
     if [ -t 0 ]; then
-      exec "${compose[@]}" run --rm app
+      exec "${compose[@]}" run --rm app harness "$@"
     else
-      exec "${compose[@]}" run --rm -T app  # no terminal, for example in a pipe or CI
+      exec "${compose[@]}" run --rm -T app harness "$@"  # no terminal, for example in a pipe or CI
     fi
     ;;
   build) "${compose[@]}" build sandbox app ;; # build the images without running
