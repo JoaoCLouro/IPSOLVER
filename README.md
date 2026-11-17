@@ -115,7 +115,7 @@ For `git` actions you can also set your a `GIT_AUTHOR_NAME` to be used as the lo
 
 ## Architectural Decisions & Project Structure
 
-- The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schema validation. Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
+- The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schemas and  environment variables validation. Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
 
 ### Existing containers
 
