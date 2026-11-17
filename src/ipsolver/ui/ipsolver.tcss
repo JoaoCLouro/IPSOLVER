@@ -1,142 +1,244 @@
+/* ==========================================================================
+   IPSolver Stylesheet (Double Borders)
+   ========================================================================== */
+
 Screen {
+    layout: vertical;
     background: $background;
     color: $foreground;
 }
 
+/* --------------------------------------------------------------------------
+   Header Bar
+   -------------------------------------------------------------------------- */
+
 #custom_header {
-    dock: top;
-    height: 1;
-    background: $background;
-    color: $foreground;
+    height: 3;
+    width: 1fr;
+    background: $panel;
+    border: double $primary;
     padding: 0 1;
+    margin: 0 1;
+    align-vertical: middle;
 }
 
 #header_title {
+    width: auto;
     color: $primary;
     text-style: bold;
-    width: auto;
 }
 
 #header_subtitle {
-    color: $secondary;
-    text-style: italic;
     width: 1fr;
-    padding-left: 2;
+    color: $secondary;
+    margin-left: 1;
+}
+
+#header_health {
+    width: auto;
+    color: $foreground;
+    margin-right: 2;
 }
 
 #header_clock {
-    color: $accent;
     width: auto;
-    text-align: right;
-}
-
-Footer {
-    background: $background;
-}
-
-FooterKey {
-    background: transparent;
-    color: $foreground;
-}
-
-FooterKey .footer-key--key {
-    color: $secondary;
-    background: transparent;
+    color: $accent;
     text-style: bold;
 }
 
-FooterKey .footer-key--description {
-    color: $accent;
-    background: transparent;
+/* --------------------------------------------------------------------------
+   Main Workspace
+   -------------------------------------------------------------------------- */
+
+Screen > Horizontal {
+    height: 1fr;
+    width: 1fr;
+    padding: 0 1;
 }
 
 #main_area {
-    height: 100%;
-    transition: offset-x 400ms in_out_cubic;
+    width: 1fr;
+    height: 1fr;
 }
 
 #chat_log {
+    width: 1fr;
     height: 1fr;
+    background: $surface;
+    color: $foreground;
     border: double $primary;
-    background: transparent;
-    padding: 0 1;
-    transition: offset-x 400ms in_out_cubic;
-    scrollbar-size: 0 0;
+    border-title-color: $primary;
+    border-title-background: $background;
+    border-title-style: bold;
+    border-title-align: left;
+    padding: 1 2;
+    scrollbar-gutter: stable;
+    scrollbar-color: $primary-muted;
+    scrollbar-color-hover: $primary;
+    scrollbar-color-active: $accent;
+    scrollbar-background: $panel;
 }
 
+#chat_log:focus {
+    border: double $accent;
+    border-title-color: $accent;
+}
+
+/* --------------------------------------------------------------------------
+   Input Row & Stop Control
+   -------------------------------------------------------------------------- */
+
 #input_area {
-    height: auto;
-    dock: bottom;
-    transition: offset-x 200ms in_out_cubic;
+    height: 3;
+    width: 1fr;
+    margin-top: 0;
+    align-vertical: middle;
 }
 
 #chat_input {
     width: 1fr;
-    background: transparent;
-    border: double $secondary;
-    transition: offset-x 200ms in_out_cubic;
+    height: 3;
+    background: $surface;
+    color: $foreground;
+    border: double $secondary-muted;
+    padding: 0 1;
+}
+
+#chat_input:focus {
+    border: double $primary;
+    background: $surface;
+}
+
+#chat_input:disabled {
+    border: double $primary-muted;
+    background: $panel;
+    color: $text-muted;
+}
+
+#chat_input > .input--placeholder {
+    color: $text-muted;
+    text-style: italic;
+}
+
+#chat_input > .input--cursor {
+    background: $primary;
+    color: $background;
 }
 
 #stop_btn {
     display: none;
     width: 10;
-    margin-top: 1;
-    background: $error;
-    color: #ffffff;
+    min-width: 10;
+    height: 3;
+    margin-left: 1;
+    background: $surface;
+    color: $error;
+    border: double $error;
     text-style: bold;
-    border: none;
-    transition: offset-x 400ms in_out_cubic;
-}
-
-#stop_btn:hover {
-    pointer: pointer;
-    opacity: 0.85;
+    content-align: center middle;
 }
 
 #stop_btn.visible {
     display: block;
 }
 
+#stop_btn:hover {
+    background: $error;
+    color: $background;
+    border: double $error;
+}
+
+#stop_btn:focus {
+    border: double $secondary;
+}
+
+/* --------------------------------------------------------------------------
+   History Drawer
+   -------------------------------------------------------------------------- */
+
 #history_drawer {
-    dock: right;
-    width: 30;
-    background: $background;
-    height: 100%;
-    border: double $accent;
     display: none;
+    width: 34;
+    height: 1fr;
+    margin-left: 1;
+    background: $panel;
+    color: $foreground;
+    border: double $secondary;
+    border-title-color: $secondary;
+    border-title-background: $background;
+    border-title-style: bold;
+    border-title-align: left;
     padding: 1;
-    transition: offset-x 400ms in_out_cubic;
+    scrollbar-color: $secondary-muted;
+    scrollbar-color-hover: $secondary;
+    scrollbar-background: $surface;
 }
 
 #history_drawer.visible {
     display: block;
 }
 
+#history_drawer:focus-within {
+    border: double $accent;
+    border-title-color: $accent;
+}
+
 .drawer_title {
-    text-align: center;
+    width: 1fr;
+    color: $secondary;
     text-style: bold;
-    color: $accent;
     padding-bottom: 1;
-    transition: offset-x 400ms in_out_cubic;
+    margin-bottom: 1;
+    border-bottom: double $secondary-muted;
 }
 
 .history_item {
-    width: 100%;
-    background: $surface;
-    color: $accent;
+    width: 1fr;
+    height: auto;
+    min-height: 3;
     margin-bottom: 1;
-    padding: 1 1;
-    border: none;
-    transition: offset-x 400ms in_out_cubic;
+    padding: 0 1;
+    background: $surface;
+    color: $foreground;
+    border: double $primary-muted;
+    content-align: left middle;
 }
 
 .history_item:hover {
-    background: $secondary;
-    color: $background;
-    pointer: pointer;
+    background: $boost;
+    color: $primary;
+    border: double $primary;
+    text-style: bold;
 }
 
-#header_health {
-    width: auto;
-    padding-right: 2;
+.history_item:focus {
+    background: $boost;
+    color: $accent;
+    border: double $accent;
+}
+
+/* --------------------------------------------------------------------------
+   Footer Keybindings Bar
+   -------------------------------------------------------------------------- */
+
+Footer {
+    height: 2;
+    background: $panel;
+    color: $foreground;
+    border-top: double $primary-muted;
+}
+
+FooterKey {
+    background: $panel;
+    color: $text-muted;
+}
+
+FooterKey > .footer-key--key {
+    background: $surface;
+    color: $primary;
+    text-style: bold;
+}
+
+FooterKey > .footer-key--description {
+    color: $primary;
 }

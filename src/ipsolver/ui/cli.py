@@ -42,99 +42,73 @@ MOCK_HISTORY = [
 ]
 
 # CUSTOM THEMES
+
+THEME_SUBTITLES: dict[str, str] = {
+    "ipsolver-dark": "Cyberpunk Neon",
+    "ipsolver-light": "Daylight",
+    "ipsolver-alien": "Alien",
+    "ipsolver-redracing": "Red Bull Racing",
+}
+
 DARK_THEME = Theme(
     name="ipsolver-dark",
-    primary="#00f3ff",
-    secondary="#ff007f",
-    accent="#b900ff",
-    foreground="#e4e4e7",
-    background="#09090b",
-    surface="#18181b",
-    error="#ff003c",
+    primary="#00f5d4",
+    secondary="#ff75b5",
+    accent="#ff75b5",
+    foreground="#00f5d4",
+    background="#140b29",
+    surface="#140b29",
+    panel="#140b29",
+    success="#00f5d4",
+    warning="#ff75b5",
+    error="#ff75b5",
     dark=True,
 )
 
 LIGHT_THEME = Theme(
     name="ipsolver-light",
-    primary="#2563eb",
-    secondary="#4f46e5",
-    accent="#0d9488",
-    foreground="#1e293b",
-    background="#f8fafc",
-    surface="#e2e8f0",
-    error="#dc2626",
-    dark=False,
-)
-
-CHRISTMAS_THEME = Theme(
-    name="ipsolver-christmas",
-    primary="#16a34a",
-    secondary="#dc2626",
-    accent="#eab308",
-    foreground="#fefce8",
-    background="#0a1610",
-    surface="#132a1e",
-    error="#f87171",
-    dark=True,
-)
-
-MEADOW_THEME = Theme(
-    name="ipsolver-meadow",
-    primary="#1e6f50",
-    secondary="#8b1e3f",
-    accent="#b58900",
-    foreground="#1c241b",
-    background="#eef3ea",
-    surface="#dce6d5",
-    error="#b91c1c",
+    primary="#0369a1",
+    secondary="#18181b",
+    accent="#0369a1",
+    foreground="#18181b",
+    background="#f4f1ea",
+    surface="#f4f1ea",
+    panel="#f4f1ea",
+    success="#0369a1",
+    warning="#0369a1",
+    error="#0369a1",
     dark=False,
 )
 
 ALIEN_THEME = Theme(
     name="ipsolver-alien",
-    primary="#39ff14",
-    secondary="#00e676",
-    accent="#a3e635",
-    foreground="#dcfce7",
-    background="#031208",
-    surface="#0a2915",
-    error="#ff3b30",
+    primary="#22c55e",
+    secondary="#86efac",
+    accent="#22c55e",
+    foreground="#86efac",
+    background="#071a0e",
+    surface="#071a0e",
+    panel="#071a0e",
+    success="#22c55e",
+    warning="#22c55e",
+    error="#22c55e",
     dark=True,
 )
 
-REDBULL_THEME = Theme(
+RED_RACING_THEME = Theme(
     name="ipsolver-redracing",
-    primary="#ff1e38",
-    secondary="#ffd60a",
-    accent="#ffffff",
-    foreground="#ffffff",
-    background="#1c0408",
-    surface="#330810",
-    error="#ff4d6d",
+    primary="#ef4444",
+    secondary="#facc15",
+    accent="#ef4444",
+    foreground="#facc15",
+    background="#0b1938",
+    surface="#0b1938",
+    panel="#0b1938",
+    success="#facc15",
+    warning="#facc15",
+    error="#ef4444",
     dark=True,
 )
-
-DARK_BLUE_THEME = Theme(
-    name="ipsolver-darkblue",
-    primary="#38bdf8",
-    secondary="#818cf8",
-    accent="#2dd4bf",
-    foreground="#e2e8f0",
-    background="#060d1f",
-    surface="#0f1e3d",
-    error="#fb7185",
-    dark=True,
-)
-
-THEME_SUBTITLES = {
-    "ipsolver-dark": "Stark Neon",
-    "ipsolver-light": "Daylight",
-    "ipsolver-darkblue": "Nightlight",
-    "ipsolver-meadow": "Sebille",
-    "ipsolver-alien": "Alien Space",
-    "ipsolver-redracing": "Racing Red",
-    "ipsolver-christmas": "Xmas",
-}
 
 
 class IPSolver(App):
@@ -153,11 +127,8 @@ class IPSolver(App):
     THEME_ORDER = (
         "ipsolver-dark",
         "ipsolver-light",
-        "ipsolver-darkblue",
-        "ipsolver-meadow",
         "ipsolver-alien",
         "ipsolver-redracing",
-        "ipsolver-christmas",
     )
 
     def __init__(self) -> None:
@@ -193,14 +164,14 @@ class IPSolver(App):
         for theme in (
             DARK_THEME,
             LIGHT_THEME,
-            CHRISTMAS_THEME,
-            DARK_BLUE_THEME,
-            MEADOW_THEME,
             ALIEN_THEME,
-            REDBULL_THEME,
+            RED_RACING_THEME,
         ):
             self.register_theme(theme)
         self.theme = self.THEME_ORDER[0]
+
+        self.query_one("#chat_log").border_title = " Chat "
+        self.query_one("#history_drawer").border_title = " History "
 
         self._update_clock()
         self.set_interval(1, self._update_clock)
@@ -214,11 +185,11 @@ class IPSolver(App):
     @work(thread=True)
     def init_backend(self) -> None:
         log = self.query_one(RichLog)
-        c = self.current_theme
+        v = self.get_css_variables()
         try:
             self.app.call_from_thread(
                 log.write,
-                f"[bold {c.primary}]System:[/bold {c.primary}] Initializing Provider and Sandbox...",
+                f"[bold {v['primary']}]System:[/bold {v['primary']}] Initializing Provider and Sandbox...",
             )
             self.provider = Provider(model=os.getenv("OLLAMA_MODEL", "qwen3:1.7b"))
             self.sandbox = SandBox()
@@ -229,18 +200,18 @@ class IPSolver(App):
 
             self.app.call_from_thread(
                 log.write,
-                f"[bold {c.primary}]System:[/bold {c.primary}] Connected. Welcome to IPSolver. Ready.",
+                f"[bold {v['primary']}]System:[/bold {v['primary']}] Connected. Welcome to IPSolver. Ready.",
             )
             self.app.call_from_thread(self._enable_input)
         except QueryError as e:
             self.app.call_from_thread(
                 log.write,
-                f"[bold {c.error}]System Error:[/bold {c.error}] {e}",
+                f"[bold {v['error']}]System Error:[/bold {v['error']}] {e}",
             )
         except (RuntimeError, OSError) as e:
             self.app.call_from_thread(
                 log.write,
-                f"[bold {c.error}]System Error:[/bold {c.error}] Failed to initialize backend: {e}",
+                f"[bold {v['error']}]System Error:[/bold {v['error']}] Failed to initialize backend: {e}",
             )
 
     def _enable_input(self) -> None:
@@ -285,10 +256,14 @@ class IPSolver(App):
             return False
 
     def _render_health(self, ollama_ok: bool, sandbox_ok: bool) -> None:
-        o_dot = "[bold green]●[/bold green]" if ollama_ok else "[bold red]●[/bold red]"
-        s_dot = "[bold green]●[/bold green]" if sandbox_ok else "[bold red]●[/bold red]"
+        v = self.get_css_variables()
+
+        def dot(ok: bool) -> str:
+            color = v["success"] if ok else v["error"]
+            return f"[bold {color}]●[/bold {color}]"
+
         self.query_one("#header_health", Static).update(
-            f"Health Status: {o_dot} Ollama  {s_dot} Sandbox"
+            f"[{v['text-muted']}]Health[/]  {dot(ollama_ok)} Ollama  {dot(sandbox_ok)} Sandbox"
         )
 
     def action_toggle_history(self) -> None:
@@ -315,9 +290,9 @@ class IPSolver(App):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "stop_btn":
             self.action_stop_action()
-            c = self.current_theme
+            v = self.get_css_variables()
             self.query_one(RichLog).write(
-                f"[bold {c.error}]System:[/bold {c.error}] Generation stopped by user."
+                f"[bold {v['error']}]System:[/bold {v['error']}] Generation stopped by user."
             )
 
     async def on_input_submitted(self, message: Input.Submitted) -> None:
@@ -325,9 +300,11 @@ class IPSolver(App):
         if not user_text or not self.session:
             return
 
-        c = self.current_theme
+        v = self.get_css_variables()
         log = self.query_one(RichLog)
-        log.write(f"[bold {c.secondary}]You:[/bold {c.secondary}] {escape(user_text)}")
+        log.write(
+            f"[bold {v['secondary']}]You:[/bold {v['secondary']}] {escape(user_text)}"
+        )
         message.control.value = ""
 
         self.query_one("#chat_input").disabled = True
@@ -336,10 +313,10 @@ class IPSolver(App):
 
     @work(thread=True, exclusive=True)
     def run_agent_query(self, query: str) -> None:
-        c = self.current_theme
+        v = self.get_css_variables()
         log = self.query_one(RichLog)
         self.app.call_from_thread(
-            log.write, f"[bold {c.accent}]Agent:[/bold {c.accent}] Thinking..."
+            log.write, f"[bold {v['accent']}]Agent:[/bold {v['accent']}] Thinking..."
         )
 
         try:
@@ -352,9 +329,9 @@ class IPSolver(App):
             self.app.call_from_thread(self._finish_generation, f"Error: {e}")
 
     def _finish_generation(self, text: str) -> None:
-        c = self.current_theme
+        v = self.get_css_variables()
         self.query_one(RichLog).write(
-            f"[bold {c.primary}]Agent:[/bold {c.primary}] {escape(text)}"
+            f"[bold {v['primary']}]Agent:[/bold {v['primary']}] {escape(text)}"
         )
         self.query_one("#stop_btn").remove_class("visible")
         input_widget = self.query_one("#chat_input")
