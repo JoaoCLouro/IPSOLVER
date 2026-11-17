@@ -115,6 +115,7 @@ services:
       - GIT_COMMITTER_NAME=${GIT_AUTHOR_NAME:-sandbox_agent}
       - GIT_COMMITTER_EMAIL=${GIT_AUTHOR_EMAIL:-sandbox@localhost}
       - GIT_PASSWORD=${GIT_PASSWORD:-}
+      - IPSOLVER_NO_UI=${IPSOLVER_NO_UI:-0}
     networks:
       - exec
     read_only: true

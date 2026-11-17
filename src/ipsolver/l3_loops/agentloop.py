@@ -1,6 +1,9 @@
 import json
+import logging
 from enum import Enum
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 from ipsolver.l1_connection_shell.provider import (
     Message,
@@ -190,7 +193,7 @@ class AgentLoop:
         schemas = select_schemas(self.registry.get_schemas(), user_input)
 
         for iteration in range(1, self.max_iterations + 1):
-            print(f"[DEBUG]: iteration {iteration}/{self.max_iterations}")
+            logger.debug("iteration %d/%d", iteration, self.max_iterations)
             response = self.client.query(messages, schemas).unwrap_or_else(
                 lambda _: Message(
                     role=MessageRole.SYSTEM,
@@ -217,7 +220,7 @@ class AgentLoop:
                 return response
 
         # Out of iterations: ask once more without tools so the user gets a summary
-        print("[DEBUG]: iteration limit reached, requesting a final answer")
+        logger.debug("iteration limit reached, requesting a final answer")
         return self.client.query(messages, []).unwrap_or_else(
             lambda _: Message(
                 role=MessageRole.SYSTEM,
@@ -235,17 +238,17 @@ class AgentLoop:
             ContextLimitExceededError: IF the response was too large for the token limit
         """
 
-        finis_reason = getattr(response, "finish_reason", None)
-        print(f"[DEBUG]: parsing {finis_reason}")
+        finish_reason = getattr(response, "finish_reason", None)
+        logger.debug("parsing %s", finish_reason)
 
         if getattr(response, "tool_calls", None):
-            print("[DEBUG]: tool call trigger sent")
+            logger.debug("tool call trigger sent")
             return AgentDecision.EXECUTE_TOOL
 
         # Check for finish_reason in the response to determine if the loop should exit
-        match finis_reason:
+        match finish_reason:
             case "stop" | "load":
-                print("[DEBUG]: loop exit trigger sent")
+                logger.debug("loop exit trigger sent")
                 return AgentDecision.EXIT_LOOP
             case "length":
                 raise ContextLimitExceededError(
@@ -255,7 +258,7 @@ class AgentLoop:
                 return AgentDecision.ERROR
             case _:
                 # Not used in the current implementation, but could be useful for future extensions
-                print("[DEBUG]: invalid finish_reason sent")
+                logger.debug("invalid finish_reason sent")
                 return AgentDecision.EXIT_LOOP
 
     @staticmethod

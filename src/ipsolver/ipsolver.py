@@ -1,3 +1,4 @@
+import logging
 import os.path
 import sys
 from enum import Enum
@@ -9,6 +10,7 @@ from ipsolver.l1_connection_shell.sandbox import await_connections
 from ipsolver.l2_tools.implementations import registry
 from ipsolver.l3_loops import repl
 from ipsolver.l3_loops.agentloop import AgentLoop
+from ipsolver.ui.cli import IPSolver
 
 LOCAL_ALIASES = provider.LOCAL_ALIASES
 CLOUD_ALIASES: set[str] = getattr(provider, "CLOUD_ALIASES", {"cloud"})
@@ -27,14 +29,44 @@ def main():
     Main function to run the IPSolver application.
     Has the only purpose of calling the service provided in the args.
     """
-    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    args = sys.argv[1:]
+    mode = ""
+    if args and args[0] in ("harness", "sandbox"):
+        mode = args[0]
+        flags = set(args[1:])
+    else:
+        # default to harness if first arg is a flag or empty
+        mode = "harness"
+        flags = set(args)
+
+    debug_mode = "--debug" in flags
+    logging.basicConfig(
+        level=logging.DEBUG if debug_mode else logging.WARNING,
+        stream=sys.stderr,
+    )
+
+    # this is for these libraries to be silent unless critial bugs appeared
+    # can be removed, --debug mode will be + bloated but with + info
+    if debug_mode:
+        logging.getLogger("httpcore").setLevel(logging.WARNING)
+        logging.getLogger("httpx").setLevel(logging.WARNING)
 
     if mode == "harness":
-        _run_harness()
+        no_ui = (
+            "--no-ui" in flags
+            or "--debug" in flags
+            or not (sys.stdin.isatty() and sys.stdout.isatty())
+        )
+        if no_ui:
+            _run_harness()
+        else:
+            IPSolver().run()
     elif mode == "sandbox":
         await_connections()
     else:
-        sys.exit("usage: ipsolver [harness|sandbox] [path_to_config_file]")
+        sys.exit(
+            "usage: ipsolver [harness [--no-ui|--debug ] |sandbox] [path_to_config_file]"
+        )
 
 
 def _run_harness() -> None:
