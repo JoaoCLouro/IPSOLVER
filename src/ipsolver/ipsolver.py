@@ -32,7 +32,7 @@ def main():
     """
     try:
         Settings(_env_file=ENV_PATH)
-    except Exception as e:  # noqa: BLE001
+    except ValueError as e:
         print(f"Error initializing settings: {e}")
         sys.exit(1)
 
