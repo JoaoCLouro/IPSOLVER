@@ -1,4 +1,4 @@
-from pydantic import field_validator
+from pydantic import ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -74,7 +74,7 @@ class Setting(BaseSettings):
 
     @field_validator("MAX_TOKENS", "CONTEXT_LENGTH")
     @classmethod
-    def check_tokens_context_ram(cls, v: int) -> int:
+    def check_tokens_context_ram(cls, v: int, info: ValidationInfo) -> int:
         """
         Check if the MAX_TOKENS and CONTEXT_LENGTH are positive integers.
 
@@ -84,10 +84,14 @@ class Setting(BaseSettings):
         if v <= 0:
             raise ValueError(f"Value must be a positive integer: {v}")
         # Return the value if it is greater than or equal to MAX_RAM, otherwise return MAX_RAM
-        return max(v, cls.MAX_RAM * 1024)
+        max_ram = info.data.get("MAX_RAM", 10)
+        return max(v, max_ram * 1024)
 
     @field_validator(
-        "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITER_NAME", "GIT_COMMITER_EMAIL"
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
     )
     @classmethod
     def check_git_credentials(cls, v: str) -> str:
@@ -105,36 +109,34 @@ class Setting(BaseSettings):
             # TODO: Add validation for the account credentials
             return v
 
-    # TODO: Add validation for OLLAMA_KEEP_ALIVE, OLLAMA_NUM_PARALLEL, and OLLAMA_MAX_LOADED_MODELS to ensure they are non-negative integers.
-
     @field_validator(
         "OLLAMA_KEEP_ALIVE", "OLLAMA_NUM_PARALLEL", "OLLAMA_MAX_LOADED_MODELS"
     )
     @classmethod
-    def check_ollama_settings(cls, v: int):
+    def check_ollama_settings(cls, v: int, info: ValidationInfo) -> int:
         """
         Check if the Ollama settings are valid.
 
         Raises:
             ValueError: If any of the Ollama settings are invalid.
         """
-        if (
-            v < -1
-            and v is not cls.OLLAMA_NUM_PARALLEL
-            and v is not cls.OLLAMA_MAX_LOADED_MODELS
-        ):
+        if info.field_name == "OLLAMA_KEEP_ALIVE" and v < -1:
             raise ValueError(
                 f"OLLAMA_KEEP_ALIVE must be -1 or a non-negative integer: {v}"
             )
-        elif v < 0 and (
-            v is cls.OLLAMA_NUM_PARALLEL or v is cls.OLLAMA_MAX_LOADED_MODELS
+        elif (
+            info.field_name
+            in {
+                "OLLAMA_NUM_PARALLEL",
+                "OLLAMA_MAX_LOADED_MODELS",
+            }
+            and v < 0
         ):
             raise ValueError(
                 f"OLLAMA_NUM_PARALLEL and OLLAMA_MAX_LOADED_MODELS must be non-negative integers: {v}"
             )
         return v
 
-    # TODO: Add validation for OLLAMA_MODEL to ensure it is a valid model name.
     @field_validator("OLLAMA_MODEL")
     @classmethod
     def check_ollama_model(cls, v: str) -> str:
@@ -160,8 +162,5 @@ class Setting(BaseSettings):
         return v
 
     model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        # Uncomment when secure
-        # extra="ignore"
+        env_file=".env", env_file_encoding="utf-8", extra="ignore"
     )
