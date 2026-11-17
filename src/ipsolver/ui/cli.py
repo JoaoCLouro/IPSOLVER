@@ -18,6 +18,7 @@ from ipsolver.l1_connection_shell.provider import Provider, QueryError, SandBox
 from ipsolver.l2_tools.implementations import registry
 from ipsolver.l3_loops.agentloop import AgentLoop
 from ipsolver.l3_loops.session import ConversationSession
+from ipsolver.l4_memory.models import TRANSCRIPT_ADAPTER
 
 
 def _parse_url(url: str, default_host: str, default_port: int) -> tuple[str, int]:
@@ -34,12 +35,6 @@ OLLAMA_HOST = _parse_url(
 SANDBOX_HOST = _parse_url(
     os.getenv("SANDBOX_LOCAL_URL", SANDBOX_LOCAL_URL), "localhost", 8080
 )
-
-MOCK_HISTORY = [
-    "Help me with my IP project",
-    "Explain GBN vs. SR",
-    "What's gerrymandering?",
-]
 
 # CUSTOM THEMES
 
@@ -136,6 +131,7 @@ class IPSolver(App):
         self.provider: Provider | None = None
         self.sandbox: SandBox | None = None
         self.session: ConversationSession | None = None
+        self._history_titles: dict[str, str] = {}
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="custom_header"):
@@ -155,8 +151,6 @@ class IPSolver(App):
 
             with VerticalScroll(id="history_drawer"):
                 yield Static("PREVIOUS CHATS", classes="drawer_title")
-                for item in MOCK_HISTORY:
-                    yield Button(item, classes="history_item")
 
         yield Footer()
 
@@ -203,6 +197,7 @@ class IPSolver(App):
                 f"[bold {v['primary']}]System:[/bold {v['primary']}] Connected. Welcome to IPSolver. Ready.",
             )
             self.app.call_from_thread(self._enable_input)
+            self.app.call_from_thread(self._refresh_history)
         except QueryError as e:
             self.app.call_from_thread(
                 log.write,
@@ -218,6 +213,9 @@ class IPSolver(App):
         inp = self.query_one("#chat_input", Input)
         inp.disabled = False
         inp.placeholder = "Press 'c' to type a message..."
+
+    def _refresh_history(self) -> None:
+        self.call_later(self.populate_history_drawer)
 
     def on_unmount(self) -> None:
         if self.session:
@@ -266,9 +264,37 @@ class IPSolver(App):
             f"[{v['text-muted']}]Health[/]  {dot(ollama_ok)} Ollama  {dot(sandbox_ok)} Sandbox"
         )
 
-    def action_toggle_history(self) -> None:
+    async def action_toggle_history(self) -> None:
         drawer = self.query_one("#history_drawer")
+        if not drawer.has_class("visible"):
+            await self.populate_history_drawer()
         drawer.toggle_class("visible")
+
+    async def populate_history_drawer(self) -> None:
+        drawer = self.query_one("#history_drawer", VerticalScroll)
+        await drawer.remove_children(".history_item")
+        self._history_titles.clear()
+
+        if not self.session:
+            return
+
+        try:
+            records = sorted(
+                (r for r in self.session.store.recall("") if r.session_id is not None),
+                key=lambda r: r.created_at,
+                reverse=True,
+            )
+        except (OSError, RuntimeError) as e:
+            logger.debug("Could not load history drawer: %s", e)
+            return
+
+        buttons = []
+        for i, record in enumerate(records):
+            btn_id = f"hist_{i}"  # unique, no hash collisions
+            self._history_titles[btn_id] = record.title
+            buttons.append(Button(record.title, classes="history_item", id=btn_id))
+        if buttons:
+            await drawer.mount_all(buttons)
 
     def action_enable_chat(self) -> None:
         self.query_one(Input).focus()
@@ -294,6 +320,35 @@ class IPSolver(App):
             self.query_one(RichLog).write(
                 f"[bold {v['error']}]System:[/bold {v['error']}] Generation stopped by user."
             )
+        elif event.button.id in self._history_titles:
+            self.load_past_session(self._history_titles[event.button.id])
+
+    def load_past_session(self, title: str) -> None:
+        if not self.session:
+            return
+        records = self.session.store.recall(title)
+        if not records:
+            return
+        record = records[0]
+        try:
+            transcript = TRANSCRIPT_ADAPTER.validate_json(record.fact)
+            log = self.query_one(RichLog)
+            c = self.current_theme
+            log.write(
+                f"\n[bold {c.accent}]--- Loaded History: {escape(record.title)} ---[/bold {c.accent}]"
+            )
+            for msg in transcript:
+                role_label = "You" if str(msg.role) in ("user", "1") else "Agent"
+                color = c.secondary if role_label == "You" else c.primary
+                log.write(
+                    f"[bold {color}]{role_label}:[/bold {color}] {escape(msg.content)}"
+                )
+            log.write(
+                f"[bold {c.accent}]------------------------------------[/bold {c.accent}]\n"
+            )
+            self.call_later(self.action_toggle_history)
+        except (ValueError, TypeError, OSError) as e:
+            logger.debug("Failed to parse transcript: %s", e)
 
     async def on_input_submitted(self, message: Input.Submitted) -> None:
         user_text = message.value.strip()
