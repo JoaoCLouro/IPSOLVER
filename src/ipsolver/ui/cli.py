@@ -1,22 +1,45 @@
+import logging
+import os
 import socket
 from datetime import datetime
+from urllib.parse import urlparse
 
+logger = logging.getLogger(__name__)
+
+from rich.markup import escape
 from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.theme import Theme
 from textual.widgets import Button, Footer, Input, RichLog, Static
 
-# PLACEHOLDERS
-MOCK_AGENT_RESPONSE = "[Mock response from local Ollama model]"
+from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
+from ipsolver.l1_connection_shell.provider import Provider, QueryError, SandBox
+from ipsolver.l2_tools.implementations import registry
+from ipsolver.l3_loops.agentloop import AgentLoop
+from ipsolver.l3_loops.session import ConversationSession
+
+
+def _parse_url(url: str, default_host: str, default_port: int) -> tuple[str, int]:
+    try:
+        parsed = urlparse(url)
+        return parsed.hostname or default_host, parsed.port or default_port
+    except ValueError, AttributeError:
+        return default_host, default_port
+
+
+OLLAMA_HOST = _parse_url(
+    os.getenv("OLLAMA_LOCAL_URL", OLLAMA_LOCAL_URL), "localhost", 11434
+)
+SANDBOX_HOST = _parse_url(
+    os.getenv("SANDBOX_LOCAL_URL", SANDBOX_LOCAL_URL), "localhost", 8080
+)
+
 MOCK_HISTORY = [
     "Help me with my IP project",
     "Explain GBN vs. SR",
     "What's gerrymandering?",
 ]
-
-OLLAMA_HOST = ("localhost", 11434)
-SANDBOX_HOST = ("localhost", 8080)
 
 # CUSTOM THEMES
 DARK_THEME = Theme(
@@ -137,6 +160,12 @@ class IPSolver(App):
         "ipsolver-christmas",
     )
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.provider: Provider | None = None
+        self.sandbox: SandBox | None = None
+        self.session: ConversationSession | None = None
+
     def compose(self) -> ComposeResult:
         with Horizontal(id="custom_header"):
             yield Static("IPSolver", id="header_title")
@@ -149,7 +178,7 @@ class IPSolver(App):
                 yield RichLog(id="chat_log", wrap=True, markup=True)
                 with Horizontal(id="input_area"):
                     yield Input(
-                        id="chat_input", placeholder="Press 'c' to type a message..."
+                        id="chat_input", placeholder="Connecting to model & sandbox..."
                     )
                     yield Button("STOP", id="stop_btn")
 
@@ -179,11 +208,62 @@ class IPSolver(App):
         self.check_connections()
         self.set_interval(10, self.check_connections)
 
+        self.query_one("#chat_input").disabled = True
+        self.init_backend()
+
+    @work(thread=True)
+    def init_backend(self) -> None:
         log = self.query_one(RichLog)
         c = self.current_theme
-        log.write(
-            f"[bold {c.primary}]System:[/bold {c.primary}] Welcome to IPSolver. Ready."
-        )
+        try:
+            self.app.call_from_thread(
+                log.write,
+                f"[bold {c.primary}]System:[/bold {c.primary}] Initializing Provider and Sandbox...",
+            )
+            self.provider = Provider(model=os.getenv("OLLAMA_MODEL", "qwen3:1.7b"))
+            self.sandbox = SandBox()
+            agent_loop = AgentLoop(
+                client=self.provider, sandbox=self.sandbox, registry=registry
+            )
+            self.session = ConversationSession(agent_loop)
+
+            self.app.call_from_thread(
+                log.write,
+                f"[bold {c.primary}]System:[/bold {c.primary}] Connected. Welcome to IPSolver. Ready.",
+            )
+            self.app.call_from_thread(self._enable_input)
+        except QueryError as e:
+            self.app.call_from_thread(
+                log.write,
+                f"[bold {c.error}]System Error:[/bold {c.error}] {e}",
+            )
+        except (RuntimeError, OSError) as e:
+            self.app.call_from_thread(
+                log.write,
+                f"[bold {c.error}]System Error:[/bold {c.error}] Failed to initialize backend: {e}",
+            )
+
+    def _enable_input(self) -> None:
+        inp = self.query_one("#chat_input", Input)
+        inp.disabled = False
+        inp.placeholder = "Press 'c' to type a message..."
+
+    def on_unmount(self) -> None:
+        if self.session:
+            try:
+                self.session.save()
+            except OSError as e:
+                logger.debug("Could not save session on unmount: %s", e)
+        if self.provider:
+            try:
+                self.provider.destroy()
+            except (OSError, RuntimeError) as e:
+                logger.debug("Could not destroy provider on unmount: %s", e)
+        if self.sandbox:
+            try:
+                self.sandbox.destroy()
+            except (OSError, RuntimeError) as e:
+                logger.debug("Could not destroy sandbox on unmount: %s", e)
 
     def _update_clock(self) -> None:
         self.query_one("#header_clock", Static).update(
@@ -229,7 +309,8 @@ class IPSolver(App):
         self.app.set_focus(None)
         self.workers.cancel_all()
         self.query_one("#stop_btn").remove_class("visible")
-        self.query_one("#chat_input").disabled = False
+        if self.session:
+            self.query_one("#chat_input").disabled = False
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "stop_btn":
@@ -241,12 +322,12 @@ class IPSolver(App):
 
     async def on_input_submitted(self, message: Input.Submitted) -> None:
         user_text = message.value.strip()
-        if not user_text:
+        if not user_text or not self.session:
             return
 
         c = self.current_theme
         log = self.query_one(RichLog)
-        log.write(f"[bold {c.secondary}]You:[/bold {c.secondary}] {user_text}")
+        log.write(f"[bold {c.secondary}]You:[/bold {c.secondary}] {escape(user_text)}")
         message.control.value = ""
 
         self.query_one("#chat_input").disabled = True
@@ -255,15 +336,25 @@ class IPSolver(App):
 
     @work(thread=True, exclusive=True)
     def run_agent_query(self, query: str) -> None:
+        c = self.current_theme
         log = self.query_one(RichLog)
-        self.app.call_from_thread(log.write, "Agent: Thinking...")
+        self.app.call_from_thread(
+            log.write, f"[bold {c.accent}]Agent:[/bold {c.accent}] Thinking..."
+        )
 
-        self.app.call_from_thread(self._finish_generation, MOCK_AGENT_RESPONSE)
+        try:
+            assert self.session is not None
+            response = self.session.submit(query)
+            self.app.call_from_thread(self._finish_generation, response.content)
+        except QueryError as e:
+            self.app.call_from_thread(self._finish_generation, f"Query error: {e}")
+        except (OSError, RuntimeError, ValueError, AssertionError) as e:
+            self.app.call_from_thread(self._finish_generation, f"Error: {e}")
 
     def _finish_generation(self, text: str) -> None:
         c = self.current_theme
         self.query_one(RichLog).write(
-            f"[bold {c.primary}]Agent:[/bold {c.primary}] {text}"
+            f"[bold {c.primary}]Agent:[/bold {c.primary}] {escape(text)}"
         )
         self.query_one("#stop_btn").remove_class("visible")
         input_widget = self.query_one("#chat_input")
