@@ -145,9 +145,9 @@ def test_registry_explore_path_execution_success(
         "explore_path", {"path": ".", "max_depth": 2}
     ).unwrap_else(lambda: "Exploration failed")
 
-    assert "[DIR] subdir" in result
-    assert "[FILE] top_file.txt" in result
-    assert "[FILE] nested_file.txt" in result
+    assert "subdir" in result
+    assert "top_file.txt" in result
+    assert "nested_file.txt" in result
 
 
 def test_registry_explore_path_max_depth_truncation(
@@ -164,4 +164,6 @@ def test_registry_explore_path_max_depth_truncation(
         "explore_path", {"path": ".", "max_depth": 1}
     ).unwrap_else(lambda: "Exploration failed")
 
-    assert "(max depth)" in result
+    # With max_depth=1, dir1 is shown, but dir2 inside it is truncated by `_add_path_to_tree`
+    assert "dir1" in result
+    assert "dir2" not in result

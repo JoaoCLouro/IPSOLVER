@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field
+from rich.tree import Tree
 
 from ipsolver.defaults import WORKSPACE_PATH
 
@@ -21,6 +22,30 @@ def _resolve_safe_path(requested_path: str) -> Path:
             f"Access denied: '{requested_path}' is outside the workspace."
         )
     return file_path
+
+
+def _add_path_to_tree(
+    directory: Path, tree: Tree, max_depth: int, current_depth: int = 0
+) -> None:
+    """Recursively adds paths to a Rich Tree up to max_depth."""
+    if current_depth >= max_depth:
+        return
+
+    try:
+        # Sort directories first, then files alphabetically
+        paths = sorted(
+            directory.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
+        )
+    except PermissionError:
+        tree.add("[red][Permission Denied][/red]")
+        return
+
+    for path in paths:
+        if path.is_dir():
+            branch = tree.add(f"📂 [bold blue]{path.name}[/bold blue]")
+            _add_path_to_tree(path, branch, max_depth, current_depth + 1)
+        else:
+            tree.add(f"📄 [green]{path.name}[/green]")
 
 
 def _scan_dir(path: Path, current_depth: int, max_depth: int) -> list[str]:
@@ -249,7 +274,7 @@ def file_system_under_dir(
         ),
     ],
 ) -> str:
-    """Lists the entire file system under a given directory in the local workspace."""
+    """Lists the entire file system under a given directory in a tree structure."""
     try:
         resolved_dir_path = _resolve_safe_path(dir_path)
     except PermissionError as e:
@@ -260,17 +285,15 @@ def file_system_under_dir(
     if not resolved_dir_path.is_dir():
         return f"Error: Path '{dir_path}' is not a directory."
 
-    # List all files and directories under the directory
-    fs_list = [
-        f"{'/ ' if item.is_dir() else '-> '} {item.relative_to(WORKSPACE_PATH)}"
-        for item in resolved_dir_path.rglob("*")
-    ]
+    root_tree = Tree(f"📂 {resolved_dir_path.name}")
+    _add_path_to_tree(resolved_dir_path, root_tree, max_depth=5)
 
-    return (
-        "\n".join(fs_list)
-        if fs_list
-        else f"No files or directories found under '{dir_path}'."
-    )
+    from rich.console import Console
+
+    console = Console(color_system=None, width=120)
+    with console.capture() as capture:
+        console.print(root_tree)
+    return capture.get()
 
 
 @registry.register
@@ -286,7 +309,7 @@ def explore_path(
         ),
     ],
 ) -> str:
-    """Returns a recursive list of all the files in the specified path, according to the specified max depth."""
+    """Returns a tree representation of all the files in the specified path, according to max depth."""
     try:
         file_path = _resolve_safe_path(path)
     except PermissionError as e:
@@ -295,5 +318,15 @@ def explore_path(
     if not file_path.exists():
         return f"Error: File '{path}' does not exist."
 
-    tree_list = [f"[ROOT] {file_path.name}"] + _scan_dir(file_path, 1, max_depth)
-    return "\n".join(tree_list)
+    if file_path.is_file():
+        return f"📄 {file_path.name}"
+
+    root_tree = Tree(f"📂 {file_path.name}")
+    _add_path_to_tree(file_path, root_tree, max_depth=max_depth)
+
+    from rich.console import Console
+
+    console = Console(color_system=None, width=120)
+    with console.capture() as capture:
+        console.print(root_tree)
+    return capture.get()
