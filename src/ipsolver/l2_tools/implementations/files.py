@@ -4,11 +4,23 @@ from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field
+from rich.console import Console
+from rich.markup import escape
 from rich.tree import Tree
 
 from ipsolver.defaults import WORKSPACE_PATH
 
 from ._registry import registry
+
+# Console used only to render trees to plain text (nothing is printed).
+_capture_console = Console(color_system=None, width=120)
+
+# Instruction attached to every tree so the model passes it through unchanged.
+_TREE_INSTRUCTION = (
+    "If you show the directory structure to the user, copy the code block below "
+    "exactly as-is, with no changes, labels, or summary. You may also use it for "
+    "your own reasoning."
+)
 
 
 def _resolve_safe_path(requested_path: str) -> Path:
@@ -32,20 +44,34 @@ def _add_path_to_tree(
         return
 
     try:
-        # Sort directories first, then files alphabetically
         paths = sorted(
             directory.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())
         )
     except PermissionError:
-        tree.add("[red][Permission Denied][/red]")
+        tree.add("Permission Denied")
         return
 
     for path in paths:
         if path.is_dir():
-            branch = tree.add(f"📂 [bold blue]{path.name}[/bold blue]")
+            branch = tree.add(f"📂 {escape(path.name)}/")
             _add_path_to_tree(path, branch, max_depth, current_depth + 1)
         else:
-            tree.add(f"📄 [green]{path.name}[/green]")
+            tree.add(f"📄 {escape(path.name)}")
+
+
+def _render_tree(directory: Path, max_depth: int) -> str:
+    """Builds a Rich Tree for `directory` and returns it as plain text (no printing)."""
+    root_tree = Tree(f"📂 {escape(directory.name)}/")
+    _add_path_to_tree(directory, root_tree, max_depth=max_depth)
+
+    with _capture_console.capture() as capture:
+        _capture_console.print(root_tree)
+    return capture.get()
+
+
+def _tree_result(tree_text: str) -> str:
+    """Wraps a rendered tree in a code fence so the model can pass it through verbatim."""
+    return f"{_TREE_INSTRUCTION}\n\n```\n{tree_text.rstrip()}\n```"
 
 
 def _scan_dir(path: Path, current_depth: int, max_depth: int) -> list[str]:
@@ -270,11 +296,15 @@ def file_system_under_dir(
     dir_path: Annotated[
         str,
         Field(
-            description="The directory path to list the file system from, relative to the workspace."
+            description="The directory path to show the file system of, relative to the workspace."
         ),
     ],
 ) -> str:
-    """Lists the entire file system under a given directory in a tree structure."""
+    """Returns the entire file system under a directory as a pre-formatted tree (up to 5 levels deep).
+
+    Use this whenever the user asks to see, show, or list the file system or
+    directory structure. Show the returned tree to the user verbatim in a code block.
+    """
     try:
         resolved_dir_path = _resolve_safe_path(dir_path)
     except PermissionError as e:
@@ -285,48 +315,34 @@ def file_system_under_dir(
     if not resolved_dir_path.is_dir():
         return f"Error: Path '{dir_path}' is not a directory."
 
-    root_tree = Tree(f"📂 {resolved_dir_path.name}")
-    _add_path_to_tree(resolved_dir_path, root_tree, max_depth=5)
-
-    from rich.console import Console
-
-    console = Console(color_system=None, width=120)
-    with console.capture() as capture:
-        console.print(root_tree)
-    return capture.get()
+    return _tree_result(_render_tree(resolved_dir_path, max_depth=5))
 
 
 @registry.register
 def explore_path(
     path: Annotated[
         str,
-        Field(description="The path to list all files from, relative to the workspace"),
+        Field(description="The path to show as a tree, relative to the workspace."),
     ],
     max_depth: Annotated[
         int,
-        Field(
-            description="The max depth of exploration to list all files recursively from"
-        ),
+        Field(description="The max depth of the tree to display."),
     ],
 ) -> str:
-    """Returns a tree representation of all the files in the specified path, according to max depth."""
+    """Returns a pre-formatted tree of the files under a path, up to max_depth levels.
+
+    Use this whenever the user asks to see, show, or explore the directory
+    structure at a custom depth. Show the returned tree to the user verbatim in a code block.
+    """
     try:
         file_path = _resolve_safe_path(path)
     except PermissionError as e:
         return f"Error: {e}"
 
     if not file_path.exists():
-        return f"Error: File '{path}' does not exist."
+        return f"Error: Path '{path}' does not exist."
 
     if file_path.is_file():
-        return f"📄 {file_path.name}"
+        return f"'{path}' is a file, not a directory: {file_path.name}"
 
-    root_tree = Tree(f"📂 {file_path.name}")
-    _add_path_to_tree(file_path, root_tree, max_depth=max_depth)
-
-    from rich.console import Console
-
-    console = Console(color_system=None, width=120)
-    with console.capture() as capture:
-        console.print(root_tree)
-    return capture.get()
+    return _tree_result(_render_tree(file_path, max_depth=max_depth))
