@@ -132,6 +132,7 @@ class IPSolver(App):
         self.sandbox: SandBox | None = None
         self.session: ConversationSession | None = None
         self._history_titles: dict[str, str] = {}
+        self._history_delete_titles: dict[str, str] = {}
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="custom_header"):
@@ -272,8 +273,9 @@ class IPSolver(App):
 
     async def populate_history_drawer(self) -> None:
         drawer = self.query_one("#history_drawer", VerticalScroll)
-        await drawer.remove_children(".history_item")
+        await drawer.remove_children(".history_row")
         self._history_titles.clear()
+        self._history_delete_titles.clear()
 
         if not self.session:
             return
@@ -288,13 +290,26 @@ class IPSolver(App):
             logger.debug("Could not load history drawer: %s", e)
             return
 
-        buttons = []
+        rows = []
         for i, record in enumerate(records):
             btn_id = f"hist_{i}"  # unique, no hash collisions
+            delete_id = f"hist_delete_{i}"
             self._history_titles[btn_id] = record.title
-            buttons.append(Button(record.title, classes="history_item", id=btn_id))
-        if buttons:
-            await drawer.mount_all(buttons)
+            self._history_delete_titles[delete_id] = record.title
+            rows.append(
+                Horizontal(
+                    Button(record.title, classes="history_item", id=btn_id),
+                    Button(
+                        "Delete",
+                        classes="history_delete",
+                        id=delete_id,
+                        variant="error",
+                    ),
+                    classes="history_row",
+                )
+            )
+        if rows:
+            await drawer.mount_all(rows)
 
     def action_enable_chat(self) -> None:
         self.query_one(Input).focus()
@@ -313,15 +328,48 @@ class IPSolver(App):
         if self.session:
             self.query_one("#chat_input").disabled = False
 
-    def on_button_pressed(self, event: Button.Pressed) -> None:
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "stop_btn":
             self.action_stop_action()
             v = self.get_css_variables()
             self.query_one(RichLog).write(
                 f"[bold {v['error']}]System:[/bold {v['error']}] Generation stopped by user."
             )
+        elif event.button.id in self._history_delete_titles:
+            event.stop()
+            await self.delete_past_session(self._history_delete_titles[event.button.id])
         elif event.button.id in self._history_titles:
             self.load_past_session(self._history_titles[event.button.id])
+
+    async def delete_past_session(self, title: str) -> None:
+        """
+        Delete an exact saved conversation title and refresh the history drawer.
+
+        Args:
+            title: Exact title of the saved record to remove.
+
+        Returns:
+            None. Notify the user of success, a missing record, or a write error.
+
+        Note:
+            This removes the persisted record only. Messages already displayed
+            or loaded into the active session's context remain unchanged.
+        """
+        if not self.session:
+            return
+
+        try:
+            deleted = self.session.store.forget(title)
+        except OSError as exc:
+            self.notify(f"Could not delete conversation: {exc}", severity="error")
+            return
+
+        await self.populate_history_drawer()
+
+        if deleted:
+            self.notify("Conversation deleted.")
+        else:
+            self.notify("Conversation no longer exists.", severity="warning")
 
     def load_past_session(self, title: str) -> None:
         if not self.session:
