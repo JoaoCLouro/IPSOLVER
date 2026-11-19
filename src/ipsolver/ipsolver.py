@@ -10,6 +10,7 @@ from ipsolver.l1_connection_shell.sandbox import await_connections
 from ipsolver.l2_tools.implementations import registry
 from ipsolver.l3_loops import repl
 from ipsolver.l3_loops.agentloop import AgentLoop
+from ipsolver.settings import Settings
 from ipsolver.ui.cli import IPSolver
 
 LOCAL_ALIASES = provider.LOCAL_ALIASES
@@ -29,6 +30,12 @@ def main():
     Main function to run the IPSolver application.
     Has the only purpose of calling the service provided in the args.
     """
+    try:
+        Settings(_env_file=ENV_PATH)
+    except ValueError as e:
+        print(f"Error initializing settings: {e}")
+        sys.exit(1)
+
     args = sys.argv[1:]
     mode = ""
     if args and args[0] in ("harness", "sandbox"):

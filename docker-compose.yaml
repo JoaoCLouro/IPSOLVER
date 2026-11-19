@@ -27,7 +27,7 @@ services:
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3:1.7b}
       - OLLAMA_MAX_TOKENS=${MAX_TOKENS:-2048}
       - OLLAMA_CONTEXT_LENGTH=${CONTEXT_LENGTH:-16384}
-    mem_limit: 10g # Changeable
+    mem_limit: ${MAX_RAM:-10}g # Changeable
     networks:
       - default
       - llm
