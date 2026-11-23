@@ -95,6 +95,8 @@ Available args for the this files execution are the following:
 * `./runner.sh log`: Outputs a report on the containers usage (similar to docker logs)
 * `./runner.sh down`: Stops the containers keeping their volumes and the models pulled to Ollama (if the case)
 * `./runner.sh build`: Simply build all containers without serving the application
+* `./runner.sh export`: Exports the sandbox workspace and pushes its git repo to remote
+
 * `docker volume rm ipsolver_ollama`: Delete the ollama volute in case of a corrupted run
 
 `docker` or `compose` commands can be used have a better view of whats being build/done inside each container
