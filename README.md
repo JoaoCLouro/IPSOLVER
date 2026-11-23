@@ -101,6 +101,23 @@ Available args for the this files execution are the following:
 
 While in the loop you can prompt the Interface to get an answer back, you can also enter `exit` or `quit` to leave the application caching your session into memory.
 
+### Harness Mediated Workspace Export & Push
+
+To export the current state of the isolated sandbox workspace and push it directly to a remote repository via the harness, you can use the `copy-workspace-push.py` script.
+
+Make sure your `.env` file (or environment variables) has `GIT_REMOTE_URL` set (and optionally `GIT_PASSWORD` if authenticating via HTTPS token), then run:
+
+```bash
+uv run python3 push-workspace.py
+```
+
+This script will:
+1. Safely copy the `sandbox` container workspace volume next to the `IPSOLVER` directory.
+2. Configure the remote origin URL securely (injecting `GIT_PASSWORD` temporarily if provided).
+3. Push the active branch to your remote repository without persisting credentials in your local `.git/config`.
+
+We chose this approach due to its simplicity: the model can configure a git repository, create and modify files and all that is required, and then the user can manually trigger this "bundle" so that the working directory in the sandbox ("workspace") is exported and the the entire commit history is pushed to the configured remote origin.
+
 ### ENV VARs
 
 An `.env` file can be set to override some configurations in the background:
