@@ -125,6 +125,26 @@ Screen > Horizontal {
     color: $background;
 }
 
+#new_chat_btn {
+    width: 14;
+    min-width: 14;
+    height: 3;
+    margin-left: 1;
+    background: $surface;
+    color: $primary;
+    border: double $primary;
+    content-align: center middle;
+}
+
+#new_chat_btn:focus {
+    border: double $accent;
+}
+
+#new_chat_btn:disabled {
+    color: $text-muted;
+    border: double $primary-muted;
+}
+
 #stop_btn {
     display: none;
     width: 10;
