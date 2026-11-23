@@ -11,7 +11,7 @@ from ipsolver.l4_memory import conversation_memory
 from ipsolver.ui.cli import IPSolver
 
 
-def test_new_chat_waits_for_stopped_query(tmp_path, monkeypatch):
+def test_stop_blocks_resubmission_until_query_finishes(tmp_path, monkeypatch):
     entered, release = Event(), Event()
 
     def respond(query, history):
@@ -56,7 +56,8 @@ def test_new_chat_waits_for_stopped_query(tmp_path, monkeypatch):
 
             await app.workers.wait_for_complete()
             assert not chat_input.disabled and not new_chat.disabled
-            await app.on_input_submitted(Input.Submitted(chat_input, "second"))
+            assert chat_input.has_focus
+            await pilot.press("s", "e", "c", "o", "n", "d", "enter")
             await app.workers.wait_for_complete()
             assert agent.run.call_count == 2
 
