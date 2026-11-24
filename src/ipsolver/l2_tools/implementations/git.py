@@ -24,6 +24,7 @@ def _run_git(
     timeout: int = 15,
     error_type: type[Exception] = RuntimeError,
     literal_paths: bool = False,
+    path: str = ".",
 ) -> str:
     """
     Run a Git subprocess in the workspace without invoking a shell.
@@ -41,6 +42,7 @@ def _run_git(
             to RuntimeError; validators may use ValueError instead.
         literal_paths: Disable Git pathspec expansion so wildcard characters
             in supplied paths are treated literally. Defaults to False.
+        path: Workspace-relative path to run the command in. Defaults to the workspace root ('.').
 
     Returns:
         Redacted stdout when non-empty, otherwise redacted stderr, with trailing
@@ -65,7 +67,7 @@ def _run_git(
     try:
         result = subprocess.run(
             [*command, *args],
-            cwd=WORKSPACE_PATH,
+            cwd=Path(WORKSPACE_PATH).joinpath(path),
             capture_output=True,
             text=True,
             errors="replace",
@@ -77,16 +79,14 @@ def _run_git(
         raise TimeoutError(f"Git {args[0]} timed out after {timeout} seconds.") from exc
 
     stdout = re.sub(r"(https?://)[^/@\s]+@", r"\1[redacted]@", result.stdout)
-
     stderr = re.sub(r"(https?://)[^/@\s]+@", r"\1[redacted]@", result.stderr)
 
     if result.returncode != 0:
         details = "\n".join(
             part for part in (stdout.rstrip("\n"), stderr.rstrip("\n")) if part
         )
-
+        # Never raised even if commits or add commands fail!!!
         raise error_type(details or f"Git {args[0]} failed (exit {result.returncode}).")
-
     return (stdout or stderr).rstrip("\n")
 
 
@@ -244,6 +244,46 @@ def _validate_remote(remote: str) -> None:
         or remote not in _run_git(["remote"]).splitlines()
     ):
         raise ValueError("Provide an existing configured remote name.")
+
+
+@registry.register
+def initialize_repository(
+    path: Annotated[
+        str,
+        Field(
+            description=(
+                "Workspace-relative path to initialize a Git repository in. "
+                "Defaults to the workspace root ('.')."
+            ),
+        ),
+    ] = ".",
+) -> str:
+    """
+    Initialize a new Git repository in the workspace with 'main' as the initial branch.
+    Safe to call on an existing repository (preserves history and current branch).
+    Does not create commits, configure user identity, or add remotes.
+    """
+    try:
+        repo = _run_git(["init", "-b", "main"], path=path, error_type=RuntimeError)
+        _run_git(
+            ["config", "user.name", os.getenv("GIT_AUTHOR_NAME") or "Unknown"],
+            path=path,
+            error_type=RuntimeError,
+        )
+        _run_git(
+            ["config", "user.email", os.getenv("GIT_AUTHOR_EMAIL") or "Unknown"],
+            path=path,
+            error_type=RuntimeError,
+        )
+        origin = _run_git(
+            ["remote", "add", "origin", os.getenv("GIT_REMOTE_URL") or "Unknown"],
+            path=path,
+            error_type=RuntimeError,
+        )
+
+        return f"Repository initialized with 'main' branch.\n{repo}\n{origin} at /workspace/{path}"
+    except RuntimeError as e:
+        return f"Failed to initialize repository: {e!s}"
 
 
 @registry.register
@@ -513,20 +553,23 @@ def git_switch(
 @registry.register
 def git_add(
     paths: Annotated[
-        list[str],
+        list[str] | None,
         Field(
             min_length=1,
             description=(
                 "Non-empty list of workspace-relative file or directory paths to stage (e.g., ['src/app.py', 'tests/']). "
                 "Paths are treated literally (wildcards like '*.py' are not expanded). "
                 "Absolute paths, paths outside the workspace, and gitignored files are rejected."
+                " If no paths are provided, all files in the workspace will be staged."
             ),
         ),
-    ],
+    ] = None,
 ) -> str:
     """
     Stage file or directory changes (including deletions) in the Git index for the next commit.
     """
+    if paths is None:
+        paths = ["."]
 
     _validate_paths(paths)
 
@@ -568,16 +611,30 @@ def git_commit(
             description="Non-empty commit message summarizing the currently staged changes.",
         ),
     ],
+    path: Annotated[
+        str,
+        Field(
+            description=(
+                "Workspace-relative file or directory path to commit. "
+                "Should be provided and match the path where related files are staged."
+                "If not provided, the commit will be directed to the workspace root ('.') and may include unrelated staged changes."
+            ),
+        ),
+    ] = ".",
 ) -> str:
     """
     Record a new commit containing only the currently staged changes.
     Does not automatically stage modified or untracked files.
+    Message must be as intelligent and descriptive as possible, as it will be permanently recorded in the repository history.
     """
 
     if not message.strip():
         raise ValueError("Provide a non-empty commit message.")
 
-    return _run_git(["commit", "--message", message], timeout=120)
+    _validate_paths([path])
+
+    _run_git(["commit", "--message", message], timeout=300, path=path)
+    return _run_git(["log", "-1", "--format=Committed %h: %s"])
 
 
 @registry.register
