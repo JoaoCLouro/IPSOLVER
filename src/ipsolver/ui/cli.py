@@ -131,6 +131,8 @@ class IPSolver(App):
         self.provider: Provider | None = None
         self.sandbox: SandBox | None = None
         self.session: ConversationSession | None = None
+        self._query_running = False
+        self._stop_requested = False
         self._history_titles: dict[str, str] = {}
         self._history_delete_titles: dict[str, str] = {}
 
@@ -148,6 +150,7 @@ class IPSolver(App):
                     yield Input(
                         id="chat_input", placeholder="Connecting to model & sandbox..."
                     )
+                    yield Button("New Chat", id="new_chat_btn", disabled=True)
                     yield Button("STOP", id="stop_btn")
 
             with VerticalScroll(id="history_drawer"):
@@ -214,6 +217,8 @@ class IPSolver(App):
         inp = self.query_one("#chat_input", Input)
         inp.disabled = False
         inp.placeholder = "Press 'c' to type a message..."
+
+        self.query_one("#new_chat_btn", Button).disabled = False
 
     def _refresh_history(self) -> None:
         self.call_later(self.populate_history_drawer)
@@ -323,23 +328,26 @@ class IPSolver(App):
 
     def action_stop_action(self) -> None:
         self.app.set_focus(None)
-        self.workers.cancel_all()
+        if not self._query_running or self._stop_requested:
+            return
+
+        # The synchronous query can still update the session until it returns.
+        self._stop_requested = True
         self.query_one("#stop_btn").remove_class("visible")
-        if self.session:
-            self.query_one("#chat_input").disabled = False
+        self.query_one(RichLog).write(
+            "System: Stop requested. Waiting for the current query to finish."
+        )
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "stop_btn":
             self.action_stop_action()
-            v = self.get_css_variables()
-            self.query_one(RichLog).write(
-                f"[bold {v['error']}]System:[/bold {v['error']}] Generation stopped by user."
-            )
         elif event.button.id in self._history_delete_titles:
             event.stop()
             await self.delete_past_session(self._history_delete_titles[event.button.id])
         elif event.button.id in self._history_titles:
             self.load_past_session(self._history_titles[event.button.id])
+        elif event.button.id == "new_chat_btn":
+            await self.start_new_chat()
 
     async def delete_past_session(self, title: str) -> None:
         """
@@ -400,8 +408,11 @@ class IPSolver(App):
 
     async def on_input_submitted(self, message: Input.Submitted) -> None:
         user_text = message.value.strip()
-        if not user_text or not self.session:
+        if not user_text or not self.session or self._query_running:
             return
+
+        self._query_running = True
+        self.query_one("#new_chat_btn", Button).disabled = True
 
         v = self.get_css_variables()
         log = self.query_one(RichLog)
@@ -412,34 +423,60 @@ class IPSolver(App):
 
         self.query_one("#chat_input").disabled = True
         self.query_one("#stop_btn").add_class("visible")
-        self.run_agent_query(user_text)
+        self.run_agent_query(user_text, len(self.session.history))
 
     @work(thread=True, exclusive=True)
-    def run_agent_query(self, query: str) -> None:
-        v = self.get_css_variables()
-        log = self.query_one(RichLog)
-        self.app.call_from_thread(
-            log.write, f"[bold {v['accent']}]Agent:[/bold {v['accent']}] Thinking..."
-        )
-
+    def run_agent_query(self, query: str, history_start: int) -> None:
+        text = ""
         try:
+            v = self.get_css_variables()
+            log = self.query_one(RichLog)
+            self.app.call_from_thread(
+                log.write,
+                f"[bold {v['accent']}]Agent:[/bold {v['accent']}] Thinking...",
+            )
             assert self.session is not None
-            response = self.session.submit(query)
-            self.app.call_from_thread(self._finish_generation, response.content)
+            text = self.session.submit(query).content
         except QueryError as e:
-            self.app.call_from_thread(self._finish_generation, f"Query error: {e}")
+            text = f"Query error: {e}"
         except (OSError, RuntimeError, ValueError, AssertionError) as e:
-            self.app.call_from_thread(self._finish_generation, f"Error: {e}")
+            text = f"Error: {e}"
+        finally:
+            self.app.call_from_thread(self._finish_generation, text, history_start)
 
-    def _finish_generation(self, text: str) -> None:
-        v = self.get_css_variables()
-        self.query_one(RichLog).write(
-            f"[bold {v['primary']}]Agent:[/bold {v['primary']}] {escape(text)}"
-        )
+    def _finish_generation(self, text: str, history_start: int) -> None:
+        if self._stop_requested and self.session is not None:
+            # Keep the prompt shown in the UI and discard any reply from this turn.
+            del self.session.history[history_start + 1 :]
+        else:
+            v = self.get_css_variables()
+            self.query_one(RichLog).write(
+                f"[bold {v['primary']}]Agent:[/bold {v['primary']}] {escape(text)}"
+            )
+        self._stop_requested = False
+        self._query_running = False
         self.query_one("#stop_btn").remove_class("visible")
         input_widget = self.query_one("#chat_input")
         input_widget.disabled = False
         input_widget.focus()
+
+        new_chat_widget = self.query_one("#new_chat_btn", Button)
+        new_chat_widget.disabled = False
+
+    async def start_new_chat(self) -> None:
+        session = self.session
+        if not session or self.query_one("#new_chat_btn", Button).disabled:
+            return
+
+        session.save()
+        self.session = ConversationSession(session.agent_loop)
+
+        self.query_one("#chat_log", RichLog).clear()
+        chat_input = self.query_one("#chat_input", Input)
+        chat_input.value = ""
+        chat_input.focus()
+
+        await self.populate_history_drawer()
 
 
 if __name__ == "__main__":
