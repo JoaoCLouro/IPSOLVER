@@ -67,9 +67,9 @@ case "$command" in
   down)   exec "${compose[@]}" down ;;         # volumes (models and workspace) are kept
   export)
     if command -v uv >/dev/null 2>&1; then
-      exec uv run python3 "$(pwd)/export_workspace.py"
+      exec uv run python3 "$(pwd)/push-workspace.py"
     fi
-    exec python3 "$(pwd)/export_workspace.py"
+    exec python3 "$(pwd)/push-workspace.py"
     ;;
   *)      usage ;;
 esac
