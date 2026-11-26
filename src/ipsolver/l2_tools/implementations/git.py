@@ -1,8 +1,8 @@
 """Git tools executed in the configured workspace repository.
 
 Commands run without a shell or interactive Git prompts. Each subprocess has
-its own timeout. Failures propagate; merge/revert/stash conflicts remain in the
-repository for inspection and manual resolution.
+its own timeout. Git hooks are disabled. Failures propagate; merge/revert/stash
+conflicts remain in the repository for inspection and manual resolution.
 """
 
 import os
@@ -17,6 +17,88 @@ from ipsolver.defaults import WORKSPACE_PATH
 
 from ._registry import registry
 
+_URL_USERINFO = re.compile(r"(https?://)[^/@\s]+@")
+
+
+def _resolve_in_workspace(path: str, *, follow_final: bool = True) -> Path:
+    """
+    Resolve a workspace-relative path and require it to stay inside the workspace.
+
+    Parent components, '..' segments and symlinks are resolved before checking
+    containment. The path need not exist. With follow_final=False, a symlink in
+    the last component is not followed, which matches how Git stages symlinks
+    (the link itself, not its target). Anything inside a '.git' directory is
+    rejected. The check happens at call time; a symlink changed afterwards is
+    not detected (time-of-check/time-of-use).
+
+    Args:
+        path: Non-empty workspace-relative path. Absolute paths are rejected.
+        follow_final: Whether to resolve a symlink in the final component.
+
+    Returns:
+        The resolved absolute path.
+
+    Raises:
+        ValueError: If the path is not a non-empty string, contains a null
+            byte, is absolute, resolves outside the workspace, or points into
+            a '.git' directory.
+        OSError: If filesystem path resolution fails, including symlink loops.
+    """
+
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("Provide non-empty workspace-relative paths.")
+
+    if "\0" in path:
+        raise ValueError("Paths must not contain null bytes.")
+
+    if Path(path).is_absolute():
+        raise ValueError("Provide non-empty workspace-relative paths.")
+
+    workspace = Path(WORKSPACE_PATH).resolve()
+    candidate = workspace / path
+
+    try:
+        if follow_final or candidate.name in ("", ".", ".."):
+            resolved = candidate.resolve()
+        else:
+            resolved = candidate.parent.resolve() / candidate.name
+    except RuntimeError as exc:  # Symlink loops raise RuntimeError before Python 3.13.
+        raise OSError(f"Cannot resolve path (symlink loop?): {path}") from exc
+
+    if not resolved.is_relative_to(workspace):
+        raise ValueError(f"Path resolves outside the workspace: {path}")
+
+    if ".git" in resolved.relative_to(workspace).parts:
+        raise ValueError(f"Paths inside '.git' are not allowed: {path}")
+
+    return resolved
+
+
+def _subcommand(args: list[str]) -> str:
+    """
+    Return the Git subcommand name from an argument list for error messages.
+
+    Skips leading '-c <config>' pairs and other options.
+
+    Args:
+        args: Git arguments excluding the executable name.
+
+    Returns:
+        The first non-option argument, or 'command' if there is none.
+    """
+
+    skip_next = False
+
+    for arg in args:
+        if skip_next:
+            skip_next = False
+        elif arg == "-c":
+            skip_next = True
+        elif not arg.startswith("-"):
+            return arg
+
+    return "command"
+
 
 def _run_git(
     args: list[str],
@@ -25,14 +107,15 @@ def _run_git(
     error_type: type[Exception] = RuntimeError,
     literal_paths: bool = False,
     path: str = ".",
+    redact: bool = True,
 ) -> str:
     """
     Run a Git subprocess in the workspace without invoking a shell.
 
-    Disable Git's pager, color output, terminal credential prompts, and merge
-    message editing. Redact HTTP(S) URL user information from captured output.
-    Arguments, including any '--' separators, are forwarded in the given order;
-    callers remain responsible for validating their operands.
+    Disable Git's pager, color output, hooks, filesystem monitor, terminal
+    credential prompts, and merge message editing. Arguments, including any
+    '--' separators, are forwarded in the given order; callers remain
+    responsible for validating their operands.
 
     Args:
         args: Non-empty list of Git arguments, excluding the executable name.
@@ -42,32 +125,50 @@ def _run_git(
             to RuntimeError; validators may use ValueError instead.
         literal_paths: Disable Git pathspec expansion so wildcard characters
             in supplied paths are treated literally. Defaults to False.
-        path: Workspace-relative path to run the command in. Defaults to the workspace root ('.').
+        path: Workspace-relative directory to run the command in. It is
+            validated to stay inside the workspace. Defaults to the root ('.').
+        redact: Redact HTTP(S) URL user information from stdout. Stderr is
+            always redacted. Disable for commands that print file contents
+            (diff, show, blame, log) so code is not mangled. Defaults to True.
 
     Returns:
-        Redacted stdout when non-empty, otherwise redacted stderr, with trailing
-        newlines removed. Successful commands may return an empty string.
+        Stdout when non-empty, otherwise stderr, with trailing newlines
+        removed. Successful commands may return an empty string.
 
     Raises:
+        ValueError: If path is absolute or resolves outside the workspace.
         TimeoutError: If the subprocess exceeds timeout.
         OSError: If Git cannot be started or the workspace cannot be accessed.
         Exception: An instance of error_type if Git exits unsuccessfully,
             containing captured stdout and stderr when available.
     """
 
+    cwd = _resolve_in_workspace(path)
+
     env = os.environ.copy()
 
     env.update(GIT_TERMINAL_PROMPT="0", GIT_MERGE_AUTOEDIT="no", GIT_EDITOR="true")
 
-    command = ["git", "--no-pager", "-c", "color.ui=false"]
+    command = [
+        "git",
+        "--no-pager",
+        "-c",
+        "color.ui=false",
+        "-c",
+        f"core.hooksPath={os.devnull}",
+        "-c",
+        "core.fsmonitor=false",
+    ]
 
     if literal_paths:
         command.append("--literal-pathspecs")
 
+    name = _subcommand(args)
+
     try:
         result = subprocess.run(
             [*command, *args],
-            cwd=Path(WORKSPACE_PATH).joinpath(path),
+            cwd=cwd,
             capture_output=True,
             text=True,
             errors="replace",
@@ -76,17 +177,19 @@ def _run_git(
             env=env,
         )
     except subprocess.TimeoutExpired as exc:
-        raise TimeoutError(f"Git {args[0]} timed out after {timeout} seconds.") from exc
+        raise TimeoutError(f"Git {name} timed out after {timeout} seconds.") from exc
 
-    stdout = re.sub(r"(https?://)[^/@\s]+@", r"\1[redacted]@", result.stdout)
-    stderr = re.sub(r"(https?://)[^/@\s]+@", r"\1[redacted]@", result.stderr)
+    stdout = (
+        _URL_USERINFO.sub(r"\1[redacted]@", result.stdout) if redact else result.stdout
+    )
+    stderr = _URL_USERINFO.sub(r"\1[redacted]@", result.stderr)
 
     if result.returncode != 0:
         details = "\n".join(
             part for part in (stdout.rstrip("\n"), stderr.rstrip("\n")) if part
         )
-        # Never raised even if commits or add commands fail!!!
-        raise error_type(details or f"Git {args[0]} failed (exit {result.returncode}).")
+        raise error_type(details or f"Git {name} failed (exit {result.returncode}).")
+
     return (stdout or stderr).rstrip("\n")
 
 
@@ -125,9 +228,9 @@ def _validate_branch_name(name: str) -> None:
     """
     Validate a literal local branch name without creating it.
 
-    Use Git's branch-name rules and reject previous-checkout shorthand such
-    as '@{-1}' when Git expands it to a different name. This does not check
-    whether the branch exists.
+    Use Git's branch-name rules, reject a 'refs/heads/' prefix, and reject
+    previous-checkout shorthand such as '@{-1}' when Git expands it to a
+    different name. This does not check whether the branch exists.
 
     Args:
         name: Non-empty literal branch name that must not start with '-'.
@@ -136,14 +239,18 @@ def _validate_branch_name(name: str) -> None:
         None when the name passes validation.
 
     Raises:
-        ValueError: If the name is empty, option-like, invalid under Git's
-            rules, or expands to a different branch name.
+        ValueError: If the name is empty, option-like, starts with
+            'refs/heads/', is invalid under Git's rules, or expands to a
+            different branch name.
         TimeoutError: If Git does not finish within 15 seconds.
         OSError: If Git or the workspace cannot be accessed.
     """
 
     if not name or name.startswith("-"):
         raise ValueError("Provide a non-empty branch name, not a Git option.")
+
+    if name.startswith("refs/heads/"):
+        raise ValueError("Provide a bare branch name without the 'refs/heads/' prefix.")
 
     checked = _run_git(["check-ref-format", "--branch", name], error_type=ValueError)
 
@@ -186,9 +293,12 @@ def _validate_paths(paths: list[str]) -> None:
     """
     Validate that selected paths resolve within the workspace.
 
-    Resolve parent components and symlinks before checking containment.
-    Paths need not exist, allowing staging and unstaging of deleted files.
-    This does not check whether Git tracks, ignores, or can access each path.
+    Resolve parent components and symlinks before checking containment. A
+    symlink in the final component is not followed, because Git stages the
+    link itself. Paths need not exist, allowing staging and unstaging of
+    deleted files. Paths inside '.git' are rejected. This does not check
+    whether Git tracks, ignores, or can access each path, and a symlink
+    changed after validation is not detected.
 
     Args:
         paths: Non-empty list of non-empty workspace-relative paths. Files
@@ -198,22 +308,18 @@ def _validate_paths(paths: list[str]) -> None:
         None when every path passes validation. The input list is unchanged.
 
     Raises:
-        ValueError: If the list is empty, an entry is empty or absolute, or
-            a path resolves outside the workspace, including through a symlink.
-        OSError: If filesystem path resolution fails.
+        ValueError: If the list is empty, an entry is not a non-empty string,
+            contains a null byte, is absolute, or resolves outside the
+            workspace (including through a symlinked parent directory) or
+            into '.git'.
+        OSError: If filesystem path resolution fails, including symlink loops.
     """
 
     if not paths:
         raise ValueError("Provide at least one workspace-relative path.")
 
-    workspace = Path(WORKSPACE_PATH).resolve()
-
     for path in paths:
-        if not path or Path(path).is_absolute():
-            raise ValueError("Provide non-empty workspace-relative paths.")
-
-        if not (workspace / path).resolve().is_relative_to(workspace):
-            raise ValueError(f"Path resolves outside the workspace: {path}")
+        _resolve_in_workspace(path, follow_final=False)
 
 
 def _validate_remote(remote: str) -> None:
@@ -246,44 +352,73 @@ def _validate_remote(remote: str) -> None:
         raise ValueError("Provide an existing configured remote name.")
 
 
+def _local_config_is_set(key: str, path: str) -> bool:
+    """
+    Report whether a repository-local Git config key has a value.
+
+    Args:
+        key: Config key such as 'user.name'.
+        path: Workspace-relative directory of the repository.
+
+    Returns:
+        True if the key is set in the repository's local config.
+
+    Raises:
+        TimeoutError: If Git does not finish within 15 seconds.
+        OSError: If Git or the workspace cannot be accessed.
+    """
+
+    try:
+        return bool(_run_git(["config", "--local", "--get", key], path=path))
+    except RuntimeError:
+        return False  # Git exits with 1 when the key is unset.
+
+
 @registry.register
 def initialize_repository(
     path: Annotated[
         str,
         Field(
             description=(
-                "Workspace-relative path to initialize a Git repository in. "
-                "Defaults to the workspace root ('.')."
+                "Workspace-relative directory to initialize a Git repository in "
+                "(created if missing). Defaults to the workspace root ('.')."
             ),
         ),
     ] = ".",
 ) -> str:
     """
-    Initialize a new Git repository in the workspace with 'main' as the initial branch.
+    Initialize a Git repository with 'main' as the initial branch and apply
+    optional defaults from the environment.
     Safe to call on an existing repository (preserves history and current branch).
-    Does not create commits, configure user identity, or add remotes.
+    Sets user.name and user.email from GIT_AUTHOR_NAME / GIT_AUTHOR_EMAIL only
+    when those variables are set and the repository has no local value, and adds
+    an 'origin' remote from GIT_REMOTE_URL only when that variable is set and
+    'origin' does not exist. Existing configuration is never overwritten.
+    Does not create commits.
     """
-    try:
-        repo = _run_git(["init", "-b", "main"], path=path, error_type=RuntimeError)
-        _run_git(
-            ["config", "user.name", os.getenv("GIT_AUTHOR_NAME") or "Unknown"],
-            path=path,
-            error_type=RuntimeError,
-        )
-        _run_git(
-            ["config", "user.email", os.getenv("GIT_AUTHOR_EMAIL") or "Unknown"],
-            path=path,
-            error_type=RuntimeError,
-        )
-        origin = _run_git(
-            ["remote", "add", "origin", os.getenv("GIT_REMOTE_URL") or "Unknown"],
-            path=path,
-            error_type=RuntimeError,
-        )
 
-        return f"Repository initialized with 'main' branch.\n{repo}\n{origin} at /workspace/{path}"
-    except RuntimeError as e:
-        return f"Failed to initialize repository: {e!s}"
+    target = _resolve_in_workspace(path)
+    target.mkdir(parents=True, exist_ok=True)
+
+    messages = [_run_git(["init", "-b", "main"], path=path)]
+
+    for key, variable in (
+        ("user.name", "GIT_AUTHOR_NAME"),
+        ("user.email", "GIT_AUTHOR_EMAIL"),
+    ):
+        value = os.getenv(variable)
+
+        if value and not _local_config_is_set(key, path):
+            _run_git(["config", key, value], path=path)
+            messages.append(f"Set {key} from {variable}.")
+
+    remote_url = os.getenv("GIT_REMOTE_URL")
+
+    if remote_url and "origin" not in _run_git(["remote"], path=path).splitlines():
+        _run_git(["remote", "add", "origin", remote_url], path=path)
+        messages.append("Added remote 'origin'.")
+
+    return "\n".join(messages)
 
 
 @registry.register
@@ -305,7 +440,7 @@ def git_status() -> str:
     Read-only; does not initialize, stage, or modify files.
     """
 
-    raw = _run_git(["status", "--porcelain=v2", "--branch"])
+    raw = _run_git(["status", "--porcelain=v2", "--branch"], redact=False)
 
     summary = [
         "Git repository detected. It is already initialized; git_init is not needed."
@@ -416,7 +551,7 @@ def git_diff(
 
     command.append("--")
 
-    return _run_git(command) or "No differences found."
+    return _run_git(command, redact=False) or "No differences found."
 
 
 @registry.register
@@ -435,10 +570,14 @@ def git_log(
     Does not show uncommitted changes or fetch from remotes.
     """
 
+    # Field constraints are not enforced on direct calls, so keep the explicit check.
     if limit <= 0:
         raise ValueError("limit must be greater than zero.")
 
-    return _run_git(["log", "-n", str(limit), "--format=medium"]) or "No logs found."
+    return (
+        _run_git(["log", "-n", str(limit), "--format=medium"], redact=False)
+        or "No logs found."
+    )
 
 
 @registry.register
@@ -461,7 +600,7 @@ def git_show(
     resolved = _resolve_commit(revision)
 
     return (
-        _run_git(["show", "--format=medium", "--patch", resolved, "--"])
+        _run_git(["show", "--format=medium", "--patch", resolved, "--"], redact=False)
         or "Nothing to show."
     )
 
@@ -553,23 +692,21 @@ def git_switch(
 @registry.register
 def git_add(
     paths: Annotated[
-        list[str] | None,
+        list[str],
         Field(
             min_length=1,
             description=(
                 "Non-empty list of workspace-relative file or directory paths to stage (e.g., ['src/app.py', 'tests/']). "
                 "Paths are treated literally (wildcards like '*.py' are not expanded). "
-                "Absolute paths, paths outside the workspace, and gitignored files are rejected."
-                " If no paths are provided, all files in the workspace will be staged."
+                "Absolute paths, paths outside the workspace, and gitignored files are rejected. "
+                "If omitted, all files in the workspace will be staged."
             ),
         ),
-    ] = None,
+    ] = ["."],  # noqa: B006 - never mutated
 ) -> str:
     """
     Stage file or directory changes (including deletions) in the Git index for the next commit.
     """
-    if paths is None:
-        paths = ["."]
 
     _validate_paths(paths)
 
@@ -607,34 +744,24 @@ def git_commit(
     message: Annotated[
         str,
         Field(
-            min_length=1,
+            min_length=10,
             description="Non-empty commit message summarizing the currently staged changes.",
         ),
     ],
-    path: Annotated[
-        str,
-        Field(
-            description=(
-                "Workspace-relative file or directory path to commit. "
-                "Should be provided and match the path where related files are staged."
-                "If not provided, the commit will be directed to the workspace root ('.') and may include unrelated staged changes."
-            ),
-        ),
-    ] = ".",
 ) -> str:
     """
-    Record a new commit containing only the currently staged changes.
-    Does not automatically stage modified or untracked files.
+    Record a new commit containing all currently staged changes.
+    Does not automatically stage modified or untracked files; use git_add and
+    git_unstage to control exactly what is staged first.
     Message must be as intelligent and descriptive as possible, as it will be permanently recorded in the repository history.
     """
 
     if not message.strip():
         raise ValueError("Provide a non-empty commit message.")
 
-    _validate_paths([path])
+    _run_git(["commit", "--no-verify", "--message", message], timeout=300)
 
-    _run_git(["commit", "--message", message], timeout=300, path=path)
-    return _run_git(["log", "-1", "--format=Committed %h: %s"])
+    return _run_git(["log", "-1", "--format=Committed %h: %s"], redact=False)
 
 
 @registry.register
@@ -859,7 +986,9 @@ def git_conflicts() -> str:
     Read-only; does not modify any files.
     """
 
-    output = _run_git(["diff", "--name-only", "--diff-filter=U", "-z", "--"])
+    output = _run_git(
+        ["diff", "--name-only", "--diff-filter=U", "-z", "--"], redact=False
+    )
 
     paths = output.rstrip("\0").split("\0") if output else []
 
@@ -1004,6 +1133,7 @@ def git_blame(
         _run_git(
             ["blame", "--date=iso-strict", "-L", line_range, resolved, "--", path],
             literal_paths=True,
+            redact=False,
         )
         or "No lines found."
     )
