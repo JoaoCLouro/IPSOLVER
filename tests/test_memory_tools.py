@@ -2,7 +2,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ipsolver.l4_memory import memory_tools
+from ipsolver.l2_tools.implementations import memory_tools
 
 
 @pytest.mark.parametrize(

@@ -1,3 +1,7 @@
+from typing import Annotated
+
+from pydantic import Field
+
 from ipsolver.l2_tools.implementations import registry
 from ipsolver.l4_memory.memory_store import DuplicateEntryError, MemoryStore
 
@@ -5,7 +9,20 @@ store = MemoryStore()
 
 
 @registry.register
-def remember(key: str, fact: str) -> str:
+def remember(
+    key: Annotated[
+        str,
+        Field(
+            description="A short, unique, descriptive identifier for the memory (e.g., 'user_name')."
+        ),
+    ],
+    fact: Annotated[
+        str,
+        Field(
+            description="The clear, complete information to retain (e.g., 'Name is Bob')."
+        ),
+    ],
+) -> str:
     """
     Saves a persistent memory or fact for future reference across sessions.
     Use this proactively when the user shares important details, preferences, or project updates.
@@ -30,7 +47,14 @@ def remember(key: str, fact: str) -> str:
 
 
 @registry.register
-def forget(key: str) -> str:
+def forget(
+    key: Annotated[
+        str,
+        Field(
+            description="The unique identifier of the memory to delete (e.g., 'user_name')."
+        ),
+    ],
+) -> str:
     """
     Deletes a previously saved memory or fact by its exact unique key.
     Use this tool when the user explicitly asks you to forget something, or when a piece of stored information becomes outdated and needs to be removed.
@@ -50,7 +74,14 @@ def forget(key: str) -> str:
 
 
 @registry.register
-def recall(query: str) -> str:
+def recall(
+    query: Annotated[
+        str,
+        Field(
+            description="Case-insensitive substring to search for in titles and fact text. Surrounding whitespace is ignored; an empty query matches all records."
+        ),
+    ],
+) -> str:
     """
     Searches the long-term memory for specific keywords or phrases to retrieve past facts.
     Use this tool when you need to recall context about the user or project that isn't already in your system prompt, or to find specific details you were previously asked to remember.
