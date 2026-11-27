@@ -1,18 +1,103 @@
 """Git tools executed in the configured workspace repository.
 
 Commands run without a shell or interactive Git prompts. Each subprocess has
-its own timeout. Failures propagate; merge/revert/stash conflicts remain in the
-repository for inspection and manual resolution.
+its own timeout. Git hooks are disabled. Failures propagate; merge/revert/stash
+conflicts remain in the repository for inspection and manual resolution.
 """
 
 import os
 import re
 import subprocess
 from pathlib import Path
+from typing import Annotated
+
+from pydantic import Field
 
 from ipsolver.defaults import WORKSPACE_PATH
 
 from ._registry import registry
+
+_URL_USERINFO = re.compile(r"(https?://)[^/@\s]+@")
+
+
+def _resolve_in_workspace(path: str, *, follow_final: bool = True) -> Path:
+    """
+    Resolve a workspace-relative path and require it to stay inside the workspace.
+
+    Parent components, '..' segments and symlinks are resolved before checking
+    containment. The path need not exist. With follow_final=False, a symlink in
+    the last component is not followed, which matches how Git stages symlinks
+    (the link itself, not its target). Anything inside a '.git' directory is
+    rejected. The check happens at call time; a symlink changed afterwards is
+    not detected (time-of-check/time-of-use).
+
+    Args:
+        path: Non-empty workspace-relative path. Absolute paths are rejected.
+        follow_final: Whether to resolve a symlink in the final component.
+
+    Returns:
+        The resolved absolute path.
+
+    Raises:
+        ValueError: If the path is not a non-empty string, contains a null
+            byte, is absolute, resolves outside the workspace, or points into
+            a '.git' directory.
+        OSError: If filesystem path resolution fails, including symlink loops.
+    """
+
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("Provide non-empty workspace-relative paths.")
+
+    if "\0" in path:
+        raise ValueError("Paths must not contain null bytes.")
+
+    if Path(path).is_absolute():
+        raise ValueError("Provide non-empty workspace-relative paths.")
+
+    workspace = Path(WORKSPACE_PATH).resolve()
+    candidate = workspace / path
+
+    try:
+        if follow_final or candidate.name in ("", ".", ".."):
+            resolved = candidate.resolve()
+        else:
+            resolved = candidate.parent.resolve() / candidate.name
+    except RuntimeError as exc:  # Symlink loops raise RuntimeError before Python 3.13.
+        raise OSError(f"Cannot resolve path (symlink loop?): {path}") from exc
+
+    if not resolved.is_relative_to(workspace):
+        raise ValueError(f"Path resolves outside the workspace: {path}")
+
+    if ".git" in resolved.relative_to(workspace).parts:
+        raise ValueError(f"Paths inside '.git' are not allowed: {path}")
+
+    return resolved
+
+
+def _subcommand(args: list[str]) -> str:
+    """
+    Return the Git subcommand name from an argument list for error messages.
+
+    Skips leading '-c <config>' pairs and other options.
+
+    Args:
+        args: Git arguments excluding the executable name.
+
+    Returns:
+        The first non-option argument, or 'command' if there is none.
+    """
+
+    skip_next = False
+
+    for arg in args:
+        if skip_next:
+            skip_next = False
+        elif arg == "-c":
+            skip_next = True
+        elif not arg.startswith("-"):
+            return arg
+
+    return "command"
 
 
 def _run_git(
@@ -21,14 +106,16 @@ def _run_git(
     timeout: int = 15,
     error_type: type[Exception] = RuntimeError,
     literal_paths: bool = False,
+    path: str = ".",
+    redact: bool = True,
 ) -> str:
     """
     Run a Git subprocess in the workspace without invoking a shell.
 
-    Disable Git's pager, color output, terminal credential prompts, and merge
-    message editing. Redact HTTP(S) URL user information from captured output.
-    Arguments, including any '--' separators, are forwarded in the given order;
-    callers remain responsible for validating their operands.
+    Disable Git's pager, color output, hooks, filesystem monitor, terminal
+    credential prompts, and merge message editing. Arguments, including any
+    '--' separators, are forwarded in the given order; callers remain
+    responsible for validating their operands.
 
     Args:
         args: Non-empty list of Git arguments, excluding the executable name.
@@ -38,31 +125,50 @@ def _run_git(
             to RuntimeError; validators may use ValueError instead.
         literal_paths: Disable Git pathspec expansion so wildcard characters
             in supplied paths are treated literally. Defaults to False.
+        path: Workspace-relative directory to run the command in. It is
+            validated to stay inside the workspace. Defaults to the root ('.').
+        redact: Redact HTTP(S) URL user information from stdout. Stderr is
+            always redacted. Disable for commands that print file contents
+            (diff, show, blame, log) so code is not mangled. Defaults to True.
 
     Returns:
-        Redacted stdout when non-empty, otherwise redacted stderr, with trailing
-        newlines removed. Successful commands may return an empty string.
+        Stdout when non-empty, otherwise stderr, with trailing newlines
+        removed. Successful commands may return an empty string.
 
     Raises:
+        ValueError: If path is absolute or resolves outside the workspace.
         TimeoutError: If the subprocess exceeds timeout.
         OSError: If Git cannot be started or the workspace cannot be accessed.
         Exception: An instance of error_type if Git exits unsuccessfully,
             containing captured stdout and stderr when available.
     """
 
+    cwd = _resolve_in_workspace(path)
+
     env = os.environ.copy()
 
     env.update(GIT_TERMINAL_PROMPT="0", GIT_MERGE_AUTOEDIT="no", GIT_EDITOR="true")
 
-    command = ["git", "--no-pager", "-c", "color.ui=false"]
+    command = [
+        "git",
+        "--no-pager",
+        "-c",
+        "color.ui=false",
+        "-c",
+        f"core.hooksPath={os.devnull}",
+        "-c",
+        "core.fsmonitor=false",
+    ]
 
     if literal_paths:
         command.append("--literal-pathspecs")
 
+    name = _subcommand(args)
+
     try:
         result = subprocess.run(
             [*command, *args],
-            cwd=WORKSPACE_PATH,
+            cwd=cwd,
             capture_output=True,
             text=True,
             errors="replace",
@@ -71,18 +177,18 @@ def _run_git(
             env=env,
         )
     except subprocess.TimeoutExpired as exc:
-        raise TimeoutError(f"Git {args[0]} timed out after {timeout} seconds.") from exc
+        raise TimeoutError(f"Git {name} timed out after {timeout} seconds.") from exc
 
-    stdout = re.sub(r"(https?://)[^/@\s]+@", r"\1[redacted]@", result.stdout)
-
-    stderr = re.sub(r"(https?://)[^/@\s]+@", r"\1[redacted]@", result.stderr)
+    stdout = (
+        _URL_USERINFO.sub(r"\1[redacted]@", result.stdout) if redact else result.stdout
+    )
+    stderr = _URL_USERINFO.sub(r"\1[redacted]@", result.stderr)
 
     if result.returncode != 0:
         details = "\n".join(
             part for part in (stdout.rstrip("\n"), stderr.rstrip("\n")) if part
         )
-
-        raise error_type(details or f"Git {args[0]} failed (exit {result.returncode}).")
+        raise error_type(details or f"Git {name} failed (exit {result.returncode}).")
 
     return (stdout or stderr).rstrip("\n")
 
@@ -122,9 +228,9 @@ def _validate_branch_name(name: str) -> None:
     """
     Validate a literal local branch name without creating it.
 
-    Use Git's branch-name rules and reject previous-checkout shorthand such
-    as '@{-1}' when Git expands it to a different name. This does not check
-    whether the branch exists.
+    Use Git's branch-name rules, reject a 'refs/heads/' prefix, and reject
+    previous-checkout shorthand such as '@{-1}' when Git expands it to a
+    different name. This does not check whether the branch exists.
 
     Args:
         name: Non-empty literal branch name that must not start with '-'.
@@ -133,14 +239,18 @@ def _validate_branch_name(name: str) -> None:
         None when the name passes validation.
 
     Raises:
-        ValueError: If the name is empty, option-like, invalid under Git's
-            rules, or expands to a different branch name.
+        ValueError: If the name is empty, option-like, starts with
+            'refs/heads/', is invalid under Git's rules, or expands to a
+            different branch name.
         TimeoutError: If Git does not finish within 15 seconds.
         OSError: If Git or the workspace cannot be accessed.
     """
 
     if not name or name.startswith("-"):
         raise ValueError("Provide a non-empty branch name, not a Git option.")
+
+    if name.startswith("refs/heads/"):
+        raise ValueError("Provide a bare branch name without the 'refs/heads/' prefix.")
 
     checked = _run_git(["check-ref-format", "--branch", name], error_type=ValueError)
 
@@ -183,9 +293,12 @@ def _validate_paths(paths: list[str]) -> None:
     """
     Validate that selected paths resolve within the workspace.
 
-    Resolve parent components and symlinks before checking containment.
-    Paths need not exist, allowing staging and unstaging of deleted files.
-    This does not check whether Git tracks, ignores, or can access each path.
+    Resolve parent components and symlinks before checking containment. A
+    symlink in the final component is not followed, because Git stages the
+    link itself. Paths need not exist, allowing staging and unstaging of
+    deleted files. Paths inside '.git' are rejected. This does not check
+    whether Git tracks, ignores, or can access each path, and a symlink
+    changed after validation is not detected.
 
     Args:
         paths: Non-empty list of non-empty workspace-relative paths. Files
@@ -195,22 +308,18 @@ def _validate_paths(paths: list[str]) -> None:
         None when every path passes validation. The input list is unchanged.
 
     Raises:
-        ValueError: If the list is empty, an entry is empty or absolute, or
-            a path resolves outside the workspace, including through a symlink.
-        OSError: If filesystem path resolution fails.
+        ValueError: If the list is empty, an entry is not a non-empty string,
+            contains a null byte, is absolute, or resolves outside the
+            workspace (including through a symlinked parent directory) or
+            into '.git'.
+        OSError: If filesystem path resolution fails, including symlink loops.
     """
 
     if not paths:
         raise ValueError("Provide at least one workspace-relative path.")
 
-    workspace = Path(WORKSPACE_PATH).resolve()
-
     for path in paths:
-        if not path or Path(path).is_absolute():
-            raise ValueError("Provide non-empty workspace-relative paths.")
-
-        if not (workspace / path).resolve().is_relative_to(workspace):
-            raise ValueError(f"Path resolves outside the workspace: {path}")
+        _resolve_in_workspace(path, follow_final=False)
 
 
 def _validate_remote(remote: str) -> None:
@@ -243,26 +352,81 @@ def _validate_remote(remote: str) -> None:
         raise ValueError("Provide an existing configured remote name.")
 
 
+def _local_config_is_set(key: str, path: str) -> bool:
+    """
+    Report whether a repository-local Git config key has a value.
+
+    Args:
+        key: Config key such as 'user.name'.
+        path: Workspace-relative directory of the repository.
+
+    Returns:
+        True if the key is set in the repository's local config.
+
+    Raises:
+        TimeoutError: If Git does not finish within 15 seconds.
+        OSError: If Git or the workspace cannot be accessed.
+    """
+
+    try:
+        return bool(_run_git(["config", "--local", "--get", key], path=path))
+    except RuntimeError:
+        return False  # Git exits with 1 when the key is unset.
+
+
+@registry.register
+def initialize_repository(
+    path: Annotated[
+        str,
+        Field(
+            description=(
+                "Workspace-relative directory to initialize a Git repository in "
+                "(created if missing). Defaults to the workspace root ('.')."
+            ),
+        ),
+    ] = ".",
+) -> str:
+    """
+    Initialize a Git repository with 'main' as the initial branch and apply
+    optional defaults from the environment.
+    Safe to call on an existing repository (preserves history and current branch).
+    Sets user.name and user.email from GIT_AUTHOR_NAME / GIT_AUTHOR_EMAIL only
+    when those variables are set and the repository has no local value, and adds
+    an 'origin' remote from GIT_REMOTE_URL only when that variable is set and
+    'origin' does not exist. Existing configuration is never overwritten.
+    Does not create commits.
+    """
+
+    target = _resolve_in_workspace(path)
+    target.mkdir(parents=True, exist_ok=True)
+
+    messages = [_run_git(["init", "-b", "main"], path=path)]
+
+    for key, variable in (
+        ("user.name", "GIT_AUTHOR_NAME"),
+        ("user.email", "GIT_AUTHOR_EMAIL"),
+    ):
+        value = os.getenv(variable)
+
+        if value and not _local_config_is_set(key, path):
+            _run_git(["config", key, value], path=path)
+            messages.append(f"Set {key} from {variable}.")
+
+    remote_url = os.getenv("GIT_REMOTE_URL")
+
+    if remote_url and "origin" not in _run_git(["remote"], path=path).splitlines():
+        _run_git(["remote", "add", "origin", remote_url], path=path)
+        messages.append("Added remote 'origin'.")
+
+    return "\n".join(messages)
+
+
 @registry.register
 def git_init() -> str:
     """
-    Initialize a Git repository in the configured workspace.
-
-    Use main as the initial branch for a new repository. Reinitializing an
-    existing repository preserves its history and does not switch branches.
-    This does not create a commit, configure an author, or add a remote.
-
-    Returns:
-        Git's initialization or reinitialization message.
-
-    Raises:
-        RuntimeError: If Git cannot initialize the repository.
-        TimeoutError: If Git does not finish within 15 seconds.
-        OSError: If Git cannot be started or the workspace cannot be accessed.
-
-    Note:
-        The workspace directory must already exist. Git failures propagate
-        to the caller; HTTP(S) URL credentials are redacted.
+    Initialize a new Git repository in the workspace with 'main' as the initial branch.
+    Safe to call on an existing repository (preserves history and current branch).
+    Does not create commits, configure user identity, or add remotes.
     """
 
     return _run_git(["init", "-b", "main"])
@@ -271,30 +435,12 @@ def git_init() -> str:
 @registry.register
 def git_status() -> str:
     """
-    Report repository state in plain language alongside raw Git status output.
-
-    A successful result confirms that a Git working tree already exists and
-    does not need initialization. A repository with no commits is initialized;
-    untracked files are not evidence of a missing repository. This only reads
-    state and does not initialize, stage, or commit anything.
-
-    Returns:
-        Repository confirmation, current branch or detached HEAD state, commit
-        availability, and staged, unstaged, untracked, or conflicted paths.
-        Includes the raw porcelain-v2 status output for reference.
-
-    Raises:
-        RuntimeError: If Git status fails, for example because the workspace
-            is outside a Git working tree or Git denies access.
-        TimeoutError: If Git does not finish within 15 seconds.
-        OSError: If Git cannot be started or the workspace cannot be accessed.
-
-    Note:
-        Uses Git's machine-readable porcelain-v2 branch headers to distinguish
-        an initialized repository without commits from an actual Git failure.
+    Read the current repository state, including active branch or detached HEAD,
+    current commit, staged changes, unstaged changes, untracked files, and unresolved conflicts.
+    Read-only; does not initialize, stage, or modify files.
     """
 
-    raw = _run_git(["status", "--porcelain=v2", "--branch"])
+    raw = _run_git(["status", "--porcelain=v2", "--branch"], redact=False)
 
     summary = [
         "Git repository detected. It is already initialized; git_init is not needed."
@@ -351,32 +497,41 @@ def git_status() -> str:
 
 
 @registry.register
-def git_diff(staged: bool = False, base: str = "", head: str = "") -> str:
+def git_diff(
+    staged: Annotated[
+        bool,
+        Field(
+            description=(
+                "If True, inspect staged (index) changes against 'base' (or HEAD if 'base' is omitted). "
+                "If False, inspect unstaged working-tree changes against staging (or 'base' if provided). "
+                "Must be False whenever 'head' is provided."
+            )
+        ),
+    ] = False,
+    base: Annotated[
+        str,
+        Field(
+            description=(
+                "Optional starting commit revision (e.g., 'HEAD', 'HEAD~1', a branch name, tag, or commit SHA). "
+                "Leave empty to diff against the current index or HEAD. "
+                "Do not pass file paths or revision ranges like 'A..B'."
+            )
+        ),
+    ] = "",
+    head: Annotated[
+        str,
+        Field(
+            description=(
+                "Optional target commit revision to compare against 'base' (e.g., 'HEAD', a branch name, or commit SHA). "
+                "Requires 'base' to be non-empty and cannot be combined with staged=True. "
+                "Do not pass file paths or revision ranges."
+            )
+        ),
+    ] = "",
+) -> str:
     """
-    Show unstaged, staged, or revision-to-revision changes.
-
-    Args:
-        staged: Compare staging against base, or HEAD when base is omitted.
-            Otherwise compare working files against staging or the given base.
-        base: Optional commit revision for comparison. Paths and revision
-            ranges are not accepted.
-        head: Optional target commit revision; requires base and excludes staged.
-
-    Returns:
-        The requested diff as text, or 'No differences found.' when empty.
-        Untracked files are not included.
-
-    Raises:
-        ValueError: If comparison arguments conflict or a supplied revision
-            starts with '-' or cannot be resolved to a commit.
-        RuntimeError: If the diff command fails.
-        TimeoutError: If a Git subprocess does not finish within 15 seconds.
-        OSError: If Git cannot be started or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Show line-by-line diffs for unstaged changes, staged changes, or between two commits.
+    Does not include untracked files.
     """
 
     if head and not base:
@@ -396,107 +551,75 @@ def git_diff(staged: bool = False, base: str = "", head: str = "") -> str:
 
     command.append("--")
 
-    return _run_git(command) or "No differences found."
+    return _run_git(command, redact=False) or "No differences found."
 
 
 @registry.register
-def git_log(limit: int = 10) -> str:
+def git_log(
+    limit: Annotated[
+        int,
+        Field(
+            ge=1,
+            le=100,
+            description="Maximum number of recent commits reachable from HEAD to return (1 to 100).",
+        ),
+    ] = 10,
+) -> str:
     """
-    Show recent commits in the workspace repository.
-
-    Read history reachable from HEAD using Git's default ordering and medium
-    format. This does not include uncommitted changes or fetch remote history.
-
-    Args:
-        limit: Maximum number of commits to return. Defaults to 10 and must
-            be greater than zero.
-
-    Returns:
-        Commit hashes, authors, dates, and messages with trailing newlines
-        removed, or 'No logs found.' if Git succeeds with empty output.
-
-    Raises:
-        ValueError: If limit is zero or negative.
-        RuntimeError: If Git fails, including when the workspace is not a
-            repository or HEAD has no commits yet.
-        TimeoutError: If Git does not finish within 15 seconds.
-        OSError: If Git cannot be started or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Show recent commit history reachable from HEAD (hashes, authors, dates, and messages).
+    Does not show uncommitted changes or fetch from remotes.
     """
 
+    # Field constraints are not enforced on direct calls, so keep the explicit check.
     if limit <= 0:
         raise ValueError("limit must be greater than zero.")
 
-    return _run_git(["log", "-n", str(limit), "--format=medium"]) or "No logs found."
+    return (
+        _run_git(["log", "-n", str(limit), "--format=medium"], redact=False)
+        or "No logs found."
+    )
 
 
 @registry.register
-def git_show(revision: str = "HEAD") -> str:
+def git_show(
+    revision: Annotated[
+        str,
+        Field(
+            description=(
+                "Single commit revision to inspect (e.g., 'HEAD', 'HEAD~1', a branch name, tag, or commit SHA). "
+                "Revision ranges (like 'A..B') and file paths are not accepted."
+            )
+        ),
+    ] = "HEAD",
+) -> str:
     """
-    Inspect a commit and its changes.
-
-    Resolve the supplied revision to a commit before requesting its metadata
-    and patch. Uncommitted working-tree changes are not included.
-
-    Args:
-        revision: Commit hash or revision such as HEAD or HEAD~1. Defaults to
-            HEAD. Paths, revision ranges, and Git options are not accepted.
-
-    Returns:
-        Commit metadata and its patch with trailing newlines removed, or
-        'Nothing to show.' if Git succeeds with empty output.
-
-    Raises:
-        ValueError: If revision is empty, starts with '-', or cannot be
-            resolved to a commit.
-        RuntimeError: If the show command fails.
-        TimeoutError: If either Git subprocess exceeds 15 seconds.
-        OSError: If Git cannot be started or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Inspect the commit metadata and full patch diff of a single commit.
+    Does not include uncommitted working-tree changes.
     """
 
     resolved = _resolve_commit(revision)
 
     return (
-        _run_git(["show", "--format=medium", "--patch", resolved, "--"])
+        _run_git(["show", "--format=medium", "--patch", resolved, "--"], redact=False)
         or "Nothing to show."
     )
 
 
 @registry.register
-def git_branch_list(include_remote: bool = False) -> str:
+def git_branch_list(
+    include_remote: Annotated[
+        bool,
+        Field(
+            description=(
+                "If True, list both local branches and cached remote-tracking branches (e.g., 'remotes/origin/main'). "
+                "If False, list only local branches."
+            )
+        ),
+    ] = False,
+) -> str:
     """
-    List branches in the workspace repository.
-
-    Read local branch information without fetching from remotes. Remote-tracking
-    branches, when requested, reflect the repository's last fetch.
-
-    Args:
-        include_remote: Include remote-tracking branches alongside local branches.
-
-    Returns:
-        Branch names with '*' marking the current branch and '+' marking
-        branches checked out in other worktrees. Detached HEAD may be shown
-        instead of a current branch. Return 'No branches found.' if empty.
-
-    Raises:
-        RuntimeError: If Git fails, including when the workspace is not a
-            usable repository.
-        TimeoutError: If Git does not finish within 15 seconds.
-        OSError: If Git cannot be started or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    List branches in the repository ('*' marks the current branch).
+    Reads local state only; does not fetch from remotes.
     """
 
     command = ["branch", "--list", "--no-color"]
@@ -508,29 +631,29 @@ def git_branch_list(include_remote: bool = False) -> str:
 
 
 @registry.register
-def git_branch_create(name: str, start_point: str = "HEAD") -> str:
+def git_branch_create(
+    name: Annotated[
+        str,
+        Field(
+            description=(
+                "Exact literal name for the new local branch (e.g., 'feature/login'). "
+                "Must not already exist, must not start with '-', and must not include 'refs/heads/' or '@{-1}' shorthand."
+            )
+        ),
+    ],
+    start_point: Annotated[
+        str,
+        Field(
+            description=(
+                "Single existing commit revision from which to create the branch (e.g., 'HEAD', 'main', or a commit SHA). "
+                "Ranges (like 'A..B') and file paths are not accepted."
+            )
+        ),
+    ] = "HEAD",
+) -> str:
     """
-    Create a local branch without switching to it or replacing an existing one.
-
-    Args:
-        name: New literal local branch name; options and checkout shorthand
-            are not accepted.
-        start_point: Commit revision from which to create the branch, defaulting
-            to HEAD. Must resolve to a commit; paths and ranges are not accepted.
-
-    Returns:
-        A confirmation identifying the created branch.
-
-    Raises:
-        ValueError: If the name or starting commit revision is invalid.
-        RuntimeError: If creation fails, including when the branch exists.
-        TimeoutError: If any Git subprocess exceeds 15 seconds.
-        OSError: If Git cannot be started or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Create a new local branch pointing to 'start_point' without switching to it.
+    Fails if the branch name already exists.
     """
 
     _validate_branch_name(name)
@@ -543,31 +666,20 @@ def git_branch_create(name: str, start_point: str = "HEAD") -> str:
 
 
 @registry.register
-def git_switch(branch: str) -> str:
+def git_switch(
+    branch: Annotated[
+        str,
+        Field(
+            description=(
+                "Exact name of an existing local branch to check out (e.g., 'main', not 'refs/heads/main' or 'origin/main'). "
+                "Commit SHAs, remote-tracking names, and '@{-1}' shorthand are rejected."
+            )
+        ),
+    ],
+) -> str:
     """
-    Switch to an existing local branch without discarding conflicting changes.
-
-    Disable remote-branch guessing. Git refuses switches that would overwrite
-    local changes; non-conflicting changes may carry over to the target branch.
-
-    Args:
-        branch: Literal existing local branch name. Options, commit hashes,
-            and previous-checkout shorthand are not accepted as substitutes.
-
-    Returns:
-        A confirmation identifying the active branch.
-
-    Raises:
-        ValueError: If the branch name is invalid or no such local branch exists.
-        RuntimeError: If switching fails, including due to conflicting changes
-            or the target branch being checked out in another worktree.
-        TimeoutError: If any Git subprocess exceeds 15 seconds.
-        OSError: If Git cannot be started or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Switch the working tree to an existing local branch.
+    Aborts safely if uncommitted changes would be overwritten.
     """
 
     _local_branch(branch)
@@ -578,31 +690,22 @@ def git_switch(branch: str) -> str:
 
 
 @registry.register
-def git_add(paths: list[str]) -> str:
+def git_add(
+    paths: Annotated[
+        list[str],
+        Field(
+            min_length=1,
+            description=(
+                "Non-empty list of workspace-relative file or directory paths to stage (e.g., ['src/app.py', 'tests/']). "
+                "Paths are treated literally (wildcards like '*.py' are not expanded). "
+                "Absolute paths, paths outside the workspace, and gitignored files are rejected. "
+                "If omitted, all files in the workspace will be staged."
+            ),
+        ),
+    ] = ["."],  # noqa: B006 - never mutated
+) -> str:
     """
-    Stage changes for explicitly selected workspace paths.
-
-    Treat paths literally, without Git wildcard or pathspec expansion.
-    Selected directories include their contents. Do not force-add ignored files.
-
-    Args:
-        paths: Non-empty list of workspace-relative file or directory paths.
-            Absolute paths and paths resolving outside the workspace are rejected.
-
-    Returns:
-        A confirmation identifying the staged paths.
-
-    Raises:
-        ValueError: If paths is empty, contains empty entries or absolute paths,
-            or includes a path resolving outside the workspace.
-        RuntimeError: If Git fails, including for ignored or unmatched paths.
-        TimeoutError: If Git does not finish within 15 seconds.
-        OSError: If Git cannot be started or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Stage file or directory changes (including deletions) in the Git index for the next commit.
     """
 
     _validate_paths(paths)
@@ -613,29 +716,20 @@ def git_add(paths: list[str]) -> str:
 
 
 @registry.register
-def git_unstage(paths: list[str]) -> str:
+def git_unstage(
+    paths: Annotated[
+        list[str],
+        Field(
+            min_length=1,
+            description=(
+                "Non-empty list of workspace-relative file or directory paths to remove from staging. "
+                "Paths are treated literally (no wildcards). Working-tree file edits are preserved."
+            ),
+        ),
+    ],
+) -> str:
     """
-    Remove selected changes from staging while preserving working files.
-
-    Working files are preserved, including on branches without commits. Paths are
-    literal and must remain inside the workspace.
-
-    Args:
-        paths: Non-empty list of repository-relative paths to unstage.
-
-    Returns:
-        A confirmation identifying the unstaged paths.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Remove selected paths from the staging area (index) while keeping all edits in the working tree.
     """
 
     _validate_paths(paths)
@@ -646,61 +740,44 @@ def git_unstage(paths: list[str]) -> str:
 
 
 @registry.register
-def git_commit(message: str) -> str:
+def git_commit(
+    message: Annotated[
+        str,
+        Field(
+            min_length=10,
+            description="Non-empty commit message summarizing the currently staged changes.",
+        ),
+    ],
+) -> str:
     """
-    Commit the currently staged changes.
-
-    Only the existing index is committed. Git hooks are not bypassed; identity and
-    signing configuration must already be usable without interaction.
-
-    Args:
-        message: Non-empty commit message. Do not automatically stage other files.
-
-    Returns:
-        The new commit identifier and summary.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 120
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Record a new commit containing all currently staged changes.
+    Does not automatically stage modified or untracked files; use git_add and
+    git_unstage to control exactly what is staged first.
+    Message must be as intelligent and descriptive as possible, as it will be permanently recorded in the repository history.
     """
 
     if not message.strip():
         raise ValueError("Provide a non-empty commit message.")
 
-    return _run_git(["commit", "--message", message], timeout=120)
+    _run_git(["commit", "--no-verify", "--message", message], timeout=300)
+
+    return _run_git(["log", "-1", "--format=Committed %h: %s"], redact=False)
 
 
 @registry.register
-def git_fetch(remote: str = "origin") -> str:
+def git_fetch(
+    remote: Annotated[
+        str,
+        Field(
+            description=(
+                "Exact name of an already-configured remote to fetch from (e.g., 'origin'). "
+                "Raw URLs and local filesystem paths are rejected."
+            )
+        ),
+    ] = "origin",
+) -> str:
     """
-    Fetch remote references without merging into the current branch.
-
-    Only configured remote names are accepted. Fetch does not merge or update working
-    files. Network access and any required credentials must already be available.
-
-    Args:
-        remote: Configured remote from which to fetch.
-
-    Returns:
-        A summary of fetched reference updates.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 180
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Download remote branches and objects from a configured remote without modifying local branches or working files.
     """
 
     _validate_remote(remote)
@@ -712,30 +789,28 @@ def git_fetch(remote: str = "origin") -> str:
 
 
 @registry.register
-def git_pull(remote: str, branch: str) -> str:
+def git_pull(
+    remote: Annotated[
+        str,
+        Field(
+            description=(
+                "Exact name of an already-configured remote to pull from (e.g., 'origin'). "
+                "Raw URLs and filesystem paths are rejected."
+            )
+        ),
+    ],
+    branch: Annotated[
+        str,
+        Field(
+            description=(
+                "Exact name of the branch on the remote to integrate into the current branch (e.g., 'main', not 'origin/main' or 'refs/heads/main')."
+            )
+        ),
+    ],
+) -> str:
     """
-    Update the current branch from an explicit remote branch using fast-forward only.
-
-    Only configured remotes and literal branch names are accepted. Diverged history is
-    rejected; rebasing and automatic stashing are disabled.
-
-    Args:
-        remote: Configured remote to fetch from.
-        branch: Remote branch to integrate; refuse updates requiring a merge.
-
-    Returns:
-        A summary of the fast-forward update or an up-to-date message.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 180
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Fetch and fast-forward the current local branch from an explicit remote branch.
+    Fails without modifying history if the branches have diverged and require a merge or rebase.
     """
 
     _validate_remote(remote)
@@ -761,31 +836,35 @@ def git_pull(remote: str, branch: str) -> str:
 
 
 @registry.register
-def git_push(branch: str, remote: str = "origin", set_upstream: bool = False) -> str:
+def git_push(
+    branch: Annotated[
+        str,
+        Field(
+            description=(
+                "Exact name of an existing local branch to push (e.g., 'main', not 'refs/heads/main' or 'origin/main'). "
+                "Pushes to the matching branch name on the remote."
+            )
+        ),
+    ],
+    remote: Annotated[
+        str,
+        Field(
+            description=(
+                "Exact name of an already-configured destination remote (e.g., 'origin'). "
+                "Raw URLs and filesystem paths are rejected."
+            )
+        ),
+    ] = "origin",
+    set_upstream: Annotated[
+        bool,
+        Field(
+            description="If True, set the remote branch as the upstream tracking branch for this local branch."
+        ),
+    ] = False,
+) -> str:
     """
-    Push an explicitly selected local branch without force-pushing.
-
-    Only the named existing local branch is pushed to the same remote branch. Force
-    pushing, tag following, and mirror mode are disabled.
-
-    Args:
-        branch: Local branch to push.
-        remote: Configured destination remote.
-        set_upstream: Whether to establish tracking for the pushed branch.
-
-    Returns:
-        A summary of the remote update.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 180
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Push an existing local branch to the same branch name on a configured remote.
+    Never force-pushes; fails if the remote has commits not present locally.
     """
 
     _validate_remote(remote)
@@ -811,32 +890,30 @@ def git_push(branch: str, remote: str = "origin", set_upstream: bool = False) ->
 
 
 @registry.register
-def git_restore(paths: list[str], confirmed: bool = False) -> str:
+def git_restore(
+    paths: Annotated[
+        list[str],
+        Field(
+            min_length=1,
+            description=(
+                "Non-empty list of workspace-relative file or directory paths whose unstaged working-tree edits will be permanently discarded. "
+                "Paths are treated literally (no wildcards)."
+            ),
+        ),
+    ],
+    confirmed: Annotated[
+        bool,
+        Field(
+            description=(
+                "DESTRUCTIVE GUARD: Must be False unless the user explicitly confirmed discarding unstaged changes for these exact paths in the immediately preceding turn. "
+                "Never set to True autonomously."
+            )
+        ),
+    ] = False,
+) -> str:
     """
-    Discard selected unstaged changes after explicit user confirmation.
-
-    Restores working files from the index without changing staging. The confirmed flag
-    must be supplied only after authorization by the calling application; it is not
-    itself an approval mechanism.
-
-    Args:
-        paths: Non-empty list of repository-relative paths to restore from the index.
-        confirmed: Whether the application has verified explicit user confirmation; the
-            model alone must not authorize this operation.
-
-    Returns:
-        A confirmation identifying the restored paths.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Permanently discard unstaged working-tree changes by restoring files from the staging index.
+    Requires confirmed=True after explicit user approval.
     """
 
     if not confirmed:
@@ -850,30 +927,20 @@ def git_restore(paths: list[str], confirmed: bool = False) -> str:
 
 
 @registry.register
-def git_revert(revision: str) -> str:
+def git_revert(
+    revision: Annotated[
+        str,
+        Field(
+            description=(
+                "Single non-merge commit revision to undo (e.g., 'HEAD', 'HEAD~1', or a commit SHA). "
+                "Merge commits, revision ranges (like 'A..B'), and file paths are rejected."
+            )
+        ),
+    ],
+) -> str:
     """
-    Undo a commit by creating a new revert commit.
-
-    Creates a new commit without editing its message. Merge commits are rejected because
-    no mainline parameter is available. Conflicts raise RuntimeError and remain
-    available for resolution.
-
-    Args:
-        revision: Commit to revert. Report conflicts rather than discarding changes.
-
-    Returns:
-        The new revert commit summary. Conflicts raise an error.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 120
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Undo a single commit by creating a new inverse commit on the current branch.
+    If conflicts occur, leaves conflict markers in the working tree for manual resolution.
     """
 
     resolved = _resolve_commit(revision)
@@ -889,29 +956,20 @@ def git_revert(revision: str) -> str:
 
 
 @registry.register
-def git_merge(branch: str) -> str:
+def git_merge(
+    branch: Annotated[
+        str,
+        Field(
+            description=(
+                "Exact name of an existing local branch to merge into the currently checked-out branch "
+                "(e.g., 'feature/login', not 'origin/feature/login' or 'refs/heads/feature/login')."
+            )
+        ),
+    ],
+) -> str:
     """
-    Merge an explicitly selected branch into the current branch.
-
-    Requires an existing local branch. Does not fetch, force-reset, or automatically
-    stash. Conflicts raise RuntimeError and remain available for resolution.
-
-    Args:
-        branch: Branch to merge. Preserve and report any resulting conflicts.
-
-    Returns:
-        A merge result or fast-forward summary. Conflicts raise an error.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 120
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Merge an existing local branch into the current branch without fetching or auto-stashing.
+    If conflicts occur, leaves conflict markers in the working tree for manual resolution.
     """
 
     reference = _local_branch(branch)
@@ -924,26 +982,13 @@ def git_merge(branch: str) -> str:
 @registry.register
 def git_conflicts() -> str:
     """
-    List files with unresolved merge conflicts.
-
-    Reads unmerged index entries without changing files.
-
-    Returns:
-        Conflicted repository-relative paths, or a no-conflicts message.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    List workspace-relative paths of all files currently in an unmerged conflict state.
+    Read-only; does not modify any files.
     """
 
-    output = _run_git(["diff", "--name-only", "--diff-filter=U", "-z", "--"])
+    output = _run_git(
+        ["diff", "--name-only", "--diff-filter=U", "-z", "--"], redact=False
+    )
 
     paths = output.rstrip("\0").split("\0") if output else []
 
@@ -951,30 +996,22 @@ def git_conflicts() -> str:
 
 
 @registry.register
-def git_stash_save(message: str = "", include_untracked: bool = False) -> str:
+def git_stash_save(
+    message: Annotated[
+        str,
+        Field(
+            description="Optional short description to label the stash entry (leave empty for Git's default label)."
+        ),
+    ] = "",
+    include_untracked: Annotated[
+        bool,
+        Field(
+            description="If True, include untracked files in the stash in addition to tracked modified/staged files. Gitignored files are always excluded."
+        ),
+    ] = False,
+) -> str:
     """
-    Temporarily save uncommitted changes in a new stash.
-
-    Ignored files are excluded. Stashing changes the index and working tree; it does not
-    create a normal branch commit.
-
-    Args:
-        message: Optional description of the saved work.
-        include_untracked: Include untracked files; ignored files remain excluded.
-
-    Returns:
-        The created stash reference, or a no-changes message.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 120
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Save uncommitted working-tree and staged changes to a new stash entry and clean the working tree.
     """
 
     command = ["stash", "push"]
@@ -993,52 +1030,28 @@ def git_stash_save(message: str = "", include_untracked: bool = False) -> str:
 @registry.register
 def git_stash_list() -> str:
     """
-    List saved stashes without modifying them.
-
-    Lists stash entries without modifying the index or working files.
-
-    Returns:
-        Stash references and descriptions, or a no-stashes message.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    List all saved stash entries with their 'stash@{n}' references and descriptions.
+    Read-only; does not modify the stash stack or working tree.
     """
 
     return _run_git(["stash", "list"]) or "No stashes found."
 
 
 @registry.register
-def git_stash_apply(stash: str = "stash@{0}") -> str:
+def git_stash_apply(
+    stash: Annotated[
+        str,
+        Field(
+            pattern=r"^stash@\{\d+\}$",
+            description=(
+                "Exact stash reference in 'stash@{n}' format (e.g., 'stash@{0}', 'stash@{1}'). "
+                "Branch names, commit SHAs, and bare numbers are rejected."
+            ),
+        ),
+    ] = "stash@{0}",
+) -> str:
     """
-    Apply a saved stash without deleting its entry.
-
-    Accepts only stash@{n} references. Does not drop the stash or restore the original
-    staging layout. Conflicts raise RuntimeError and remain available for resolution.
-
-    Args:
-        stash: Stash reference to apply. Preserve and report conflicts.
-
-    Returns:
-        An application summary. Conflicts raise an error without dropping the stash.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 120
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Apply a saved stash onto the current working tree without removing the stash entry from the stash list.
     """
 
     if not re.fullmatch(r"stash@\{[0-9]+\}", stash):
@@ -1055,23 +1068,8 @@ def git_stash_apply(stash: str = "stash@{0}") -> str:
 @registry.register
 def git_remote_list() -> str:
     """
-    Inspect configured remote names and URLs.
-
-    HTTP(S) credentials embedded before the host are redacted from captured output.
-
-    Returns:
-        Remote names and fetch/push URLs with embedded credentials redacted.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    List all configured Git remote names and their fetch/push URLs (credentials redacted).
+    Read-only.
     """
 
     return _run_git(["remote", "--verbose"]) or "No remotes configured."
@@ -1079,33 +1077,45 @@ def git_remote_list() -> str:
 
 @registry.register
 def git_blame(
-    path: str, start_line: int = 1, end_line: int = 0, revision: str = "HEAD"
+    path: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description=(
+                "Workspace-relative path to a single Git-tracked file (e.g., 'src/main.py'). "
+                "Directories, untracked files, and wildcards are not accepted."
+            ),
+        ),
+    ],
+    start_line: Annotated[
+        int,
+        Field(
+            ge=1,
+            description="First 1-based line number to inspect (inclusive; must be >= 1).",
+        ),
+    ] = 1,
+    end_line: Annotated[
+        int,
+        Field(
+            ge=0,
+            description=(
+                "Last 1-based line number to inspect (inclusive; must be >= start_line), "
+                "or 0 to inspect from start_line through the end of the file."
+            ),
+        ),
+    ] = 0,
+    revision: Annotated[
+        str,
+        Field(
+            description=(
+                "Single commit revision whose file version to inspect (e.g., 'HEAD', 'HEAD~1', a branch name, or commit SHA). "
+                "Does not inspect uncommitted working-tree edits."
+            )
+        ),
+    ] = "HEAD",
 ) -> str:
     """
-    Identify the commits responsible for lines in a tracked file.
-
-    Reads committed contents at the chosen revision, not unstaged changes. Paths are
-    literal and restricted to the workspace.
-
-    Args:
-        path: Repository-relative tracked file path.
-        start_line: First line to inspect, numbered from one.
-        end_line: Last line to inspect, or zero to continue to the end of the file.
-        revision: Revision whose file contents should be inspected.
-
-    Returns:
-        Line attribution including commit identifiers, authors, and text.
-
-    Raises:
-        ValueError: If an argument fails validation (where applicable).
-        RuntimeError: If Git fails; conflict state is preserved when applicable.
-        TimeoutError: If a Git subprocess exceeds its timeout.
-        OSError: If Git or the workspace cannot be accessed.
-
-    Note:
-        Each validation command has a 15-second timeout. The main command uses 15
-        seconds.
-        Git failures propagate to the caller; HTTP(S) URL credentials are redacted.
+    Show line-by-line commit SHA, author, timestamp, and content for a tracked file at a given commit.
     """
 
     _validate_paths([path])
@@ -1123,6 +1133,7 @@ def git_blame(
         _run_git(
             ["blame", "--date=iso-strict", "-L", line_range, resolved, "--", path],
             literal_paths=True,
+            redact=False,
         )
         or "No lines found."
     )
