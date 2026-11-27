@@ -61,7 +61,23 @@ GIT_ALIASES = [
     "shortlog",
     "submodule",
 ]
-FILE_ALIASES = ["files", "directory", "file", "folder", "dir"]
+FILE_ALIASES = [
+    "file",
+    "folder",
+    "directory",
+    "dir",
+    "path",
+    "workspace",
+    "read",
+    "write",
+    "create",
+    "delete",
+    "remove",
+    "list",
+    "content",
+    "save",
+    "open",
+]
 MEMORY_ALIASES = ["memory", "store", "retrieve", "remember", "recall"]
 COMMAND_ALIASES = ["command", "execute", "run", "shell", "terminal", "bash", "script"]
 
