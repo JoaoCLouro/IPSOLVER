@@ -9,10 +9,11 @@ from pydantic import Field
 
 from ipsolver.defaults import WORKSPACE_PATH
 
+from ...defaults import ToolType
 from ._registry import registry
 
 
-@registry.register
+@registry.register(ToolType.COMMAND)
 def run_command(
     command: Annotated[str, Field(description="The shell command to execute.")],
     timeout: Annotated[

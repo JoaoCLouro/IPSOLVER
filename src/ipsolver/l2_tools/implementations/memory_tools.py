@@ -2,13 +2,14 @@ from typing import Annotated
 
 from pydantic import Field
 
+from ipsolver.defaults import ToolType
 from ipsolver.l2_tools.implementations import registry
 from ipsolver.l4_memory.memory_store import DuplicateEntryError, MemoryStore
 
 store = MemoryStore()
 
 
-@registry.register
+@registry.register(ToolType.MEMORY)
 def remember(
     key: Annotated[
         str,
@@ -46,7 +47,7 @@ def remember(
         return f"Error saving the fact '{fact}': the key '{key}' already exists."
 
 
-@registry.register
+@registry.register(ToolType.MEMORY)
 def forget(
     key: Annotated[
         str,
@@ -73,7 +74,7 @@ def forget(
     return f"Failed to forget the fact associated with the key '{key}': this key did not exist in the saved memory."
 
 
-@registry.register
+@registry.register(ToolType.MEMORY)
 def recall(
     query: Annotated[
         str,

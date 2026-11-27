@@ -1,7 +1,6 @@
-import enum
 import os
+from enum import Enum
 from pathlib import Path
-from typing import Self
 
 OLLAMA_LOCAL_URL = os.getenv("OLLAMA_LOCAL_URL", "http://ollama:11434")
 SANDBOX_LOCAL_URL = os.getenv("SANDBOX_LOCAL_URL", "http://localhost:8080")
@@ -23,80 +22,103 @@ ROOT = next(
     Path(os.environ.get("IPSOLVER_ROOT", Path.cwd())),
 )
 
+GIT_ALIASES = [
+    "directory",
+    "dir",
+    "files",
+    "file",
+    "git",
+    "commit",
+    "push",
+    "pull",
+    "clone",
+    "checkout",
+    "branch",
+    "merge",
+    "rebase",
+    "status",
+    "log",
+    "diff",
+    "stage",
+    "unstage",
+    "reset",
+    "fetch",
+    "remote",
+    "tag",
+    "init",
+    "config",
+    "show",
+    "apply",
+    "archive",
+    "bisect",
+    "blame",
+    "clean",
+    "describe",
+    "grep",
+    "mv",
+    "reflog",
+    "revert",
+    "shortlog",
+    "submodule",
+]
+FILE_ALIASES = ["files", "directory", "file", "folder", "dir"]
+MEMORY_ALIASES = ["memory", "store", "retrieve", "remember", "recall"]
+COMMAND_ALIASES = ["command", "execute", "run", "shell", "terminal", "bash", "script"]
 
-class ToolType(str, enum.Enum):
+
+class ToolType(Enum):
     """Enumeration of tool types."""
 
-    GIT = "git"  # Add git recommendation
-    FILES = "files"  # Add file recommendation
-    COMMANDS = "commands"  # Add general recommendation
-    MEMORY = "memory"  # Add memory recommendation
+    GIT = (
+        "Check repository status and diff before committing. Never force-push,"
+        " reset --hard, or rewrite shared history without explicit approval."
+        " Write clear, atomic commit messages and isolate work on feature"
+        " branches."
+    )
+    FILES = (
+        "Read files before modifying them to understand context and conventions."
+        " Prefer targeted edits over full-file rewrites, avoid path traversal"
+        " outside the workspace, and never delete or overwrite critical files"
+        " without confirmation."
+    )
+    MEMORY = (
+        "Retrieve existing context before storing new entries to avoid"
+        " duplicates or contradictions. Save only durable, high-signal facts"
+        " rather than transient noise, and never persist secrets or credentials."
+    )
+    COMMAND = (
+        "Run non-interactive, idempotent commands with explicit flags and safe"
+        " working directories. Validate inputs, quote paths, and avoid"
+        " destructive operations (e.g., rm -rf, system-wide changes) unless"
+        " explicitly authorized."
+    )
+    ALL = (
+        "Prefer read-only inspection before state-mutating actions. Scope"
+        " operations to the workspace, avoid destructive or irreversible"
+        " commands without explicit confirmation, and never expose secrets or"
+        " credentials."
+    )
 
 
-class ToolSubType(str, enum.Enum):
+def tool_type_from_input(input_str: str) -> list[ToolType]:
     """
-    Enumeration of tools for each tool Type.
-    Used for categorizing tools to scope in tool selection and providing recommendations.
+    Determines the tool type based on the input string.
 
-    Each member's value is the registered tool name, so ``ToolSubType(name)``
-    looks a tool up directly, and each member knows its parent ``tool_type``.
+    Args:
+        input_str (str): The input string to analyze.
+
+    Returns:
+        list[ToolType]: The corresponding ToolType(s).
     """
-
-    tool_type: ToolType
-
-    def __new__(cls, value: str, tool_type: ToolType) -> Self:
-        member = str.__new__(cls, value)
-        member._value_ = value
-        member.tool_type = tool_type
-        return member
-
-    @classmethod
-    def for_type(cls, tool_type: ToolType) -> tuple[ToolSubType, ...]:
-        """Return every tool that belongs to the given tool type."""
-        return tuple(member for member in cls if member.tool_type is tool_type)
-
-    # --- Git ---------------------------------------------------------------
-    INITIALIZE_REPOSITORY = ("initialize_repository", ToolType.GIT)
-    GIT_INIT = ("git_init", ToolType.GIT)
-    GIT_STATUS = ("git_status", ToolType.GIT)
-    GIT_DIFF = ("git_diff", ToolType.GIT)
-    GIT_LOG = ("git_log", ToolType.GIT)
-    GIT_SHOW = ("git_show", ToolType.GIT)
-    GIT_BLAME = ("git_blame", ToolType.GIT)
-    GIT_BRANCH_LIST = ("git_branch_list", ToolType.GIT)
-    GIT_BRANCH_CREATE = ("git_branch_create", ToolType.GIT)
-    GIT_SWITCH = ("git_switch", ToolType.GIT)
-    GIT_ADD = ("git_add", ToolType.GIT)
-    GIT_UNSTAGE = ("git_unstage", ToolType.GIT)
-    GIT_COMMIT = ("git_commit", ToolType.GIT)
-    GIT_RESTORE = ("git_restore", ToolType.GIT)
-    GIT_REVERT = ("git_revert", ToolType.GIT)
-    GIT_MERGE = ("git_merge", ToolType.GIT)
-    GIT_CONFLICTS = ("git_conflicts", ToolType.GIT)
-    GIT_STASH_SAVE = ("git_stash_save", ToolType.GIT)
-    GIT_STASH_LIST = ("git_stash_list", ToolType.GIT)
-    GIT_STASH_APPLY = ("git_stash_apply", ToolType.GIT)
-    GIT_REMOTE_LIST = ("git_remote_list", ToolType.GIT)
-    GIT_FETCH = ("git_fetch", ToolType.GIT)
-    GIT_PULL = ("git_pull", ToolType.GIT)
-    GIT_PUSH = ("git_push", ToolType.GIT)
-
-    # --- Files -------------------------------------------------------------
-    READ_FILE = ("read_file", ToolType.FILES)
-    WRITE_FILE = ("write_file", ToolType.FILES)
-    CREATE_FILE = ("create_file", ToolType.FILES)
-    DELETE_FILE = ("delete_file", ToolType.FILES)
-    CREATE_DIRECTORY = ("create_directory", ToolType.FILES)
-    DELETE_DIRECTORY = ("delete_directory", ToolType.FILES)
-    LIST_FILES_UNDER_DIR = ("list_files_under_dir", ToolType.FILES)
-    LIST_DIRECTORIES_UNDER_DIR = ("list_directories_under_dir", ToolType.FILES)
-    FILE_SYSTEM_UNDER_DIR = ("file_system_under_dir", ToolType.FILES)
-    EXPLORE_PATH = ("explore_path", ToolType.FILES)
-
-    # --- Commands ----------------------------------------------------------
-    RUN_COMMAND = ("run_command", ToolType.COMMANDS)
-
-    # --- Memory ------------------------------------------------------------
-    REMEMBER = ("remember", ToolType.MEMORY)
-    FORGET = ("forget", ToolType.MEMORY)
-    RECALL = ("recall", ToolType.MEMORY)
+    input_lower = input_str.lower()
+    counts = {
+        ToolType.GIT: sum(alias in input_lower for alias in GIT_ALIASES),
+        ToolType.FILES: sum(alias in input_lower for alias in FILE_ALIASES),
+        ToolType.MEMORY: sum(alias in input_lower for alias in MEMORY_ALIASES),
+        ToolType.COMMAND: sum(alias in input_lower for alias in COMMAND_ALIASES),
+    }
+    return [
+        tool_type
+        for tool_type, count in counts.items()
+        if count >= max(counts.values())
+    ] or [ToolType.ALL]

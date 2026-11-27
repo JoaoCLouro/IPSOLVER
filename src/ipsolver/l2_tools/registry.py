@@ -1,5 +1,7 @@
 from collections.abc import Callable
+from typing import TypeVar
 
+from ..defaults import ToolType
 from .schema import func_to_schema
 
 """
@@ -9,6 +11,8 @@ It allows for the registration of functions, retrieval of their schemas,
 and execution of the registered functions with specified arguments.
 Stores tools, hands schemas to loop, runs them when requested.
 """
+
+F = TypeVar("F", bound=Callable[..., object])
 
 
 class ToolExecutionError(Exception):
@@ -118,6 +122,9 @@ class ToolRegistry:
     def __init__(self) -> None:
         # Dict to map function names to the registered functions and their corresponding schemas
         self._functions: dict[str, Callable[..., object]] = {}
+        self._schemas_quick_lookup: dict[ToolType, list[dict[str, object]]] = {
+            tool_type: [] for tool_type in ToolType
+        }
         self._schemas: list[dict[str, object]] = []
 
     def get(self, name: str) -> Callable[..., object] | None:
@@ -132,20 +139,29 @@ class ToolRegistry:
         """
         return self._functions.get(name) or None
 
-    def register(self, func: Callable[..., object]) -> Callable[..., object]:
+    def register(self, tool_type: ToolType) -> Callable[[F], F]:
         """
-        Registers a function and generates its corresponding OLLAMA JSON schema.
+        Register a function under a tool type and generate its OLLAMA JSON schema.
+
+        Use as ``@registry.register(ToolType.FILES)``. The decorated function is
+        returned unchanged, so its signature and identity are preserved.
 
         Args:
-            func (Callable): The function to be registered.
+            tool_type: The tool type the function belongs to.
 
         Returns:
-            Callable: The registered function.
+            A decorator that registers the function and returns it.
         """
-        schema = func_to_schema(func)
-        self._functions[func.__name__] = func  # key func name, value func
-        self._schemas.append(schema)
-        return func
+
+        def decorator(func: F) -> F:
+            schema = func_to_schema(func)
+            self._functions[func.__name__] = func  # key func name, value func
+            # Add the schema to the quick lookup dictionary for the given tool type
+            self._schemas_quick_lookup[tool_type].append(schema)
+            self._schemas.append(schema)
+            return func
+
+        return decorator
 
     def get_schemas(self) -> list[dict[str, object]]:
         """
@@ -155,6 +171,18 @@ class ToolRegistry:
             list[dict[str, object]]: A list of dictionaries representing the JSON schemas of the registered functions.
         """
         return self._schemas
+
+    def get_schemas_for_tool_type(self, tool_type: ToolType) -> list[dict[str, object]]:
+        """
+        Returns the list of registered OLLAMA JSON schemas for a specific tool type.
+
+        Args:
+            tool_type (ToolType): The tool type for which to retrieve the schemas.
+
+        Returns:
+            list[dict[str, object]]: A list of dictionaries representing the JSON schemas of the registered functions for the specified tool type.
+        """
+        return self._schemas_quick_lookup.get(tool_type, [])
 
     def execute(self, name: str, arguments: dict[str, str]) -> ToolExecutionResult:
         """
