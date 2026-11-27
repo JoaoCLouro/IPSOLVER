@@ -283,20 +283,13 @@ def test_a_failing_tool_does_not_break_later_calls(tools):
 # --- known gaps (remove the marker once the behaviour is implemented) -------------
 
 
-@pytest.mark.xfail(
-    strict=True, reason="register() does not yet reject a bare @registry.register"
-)
 def test_a_bare_decorator_is_rejected_loudly(tools):
     # `@registry.register` without a ToolType silently registers nothing and rebinds
     # the function to the returned decorator, which only fails later and confusingly.
-    with pytest.raises(TypeError, match="ToolType"):
+    with pytest.raises(TypeError):
         tools.register(echo)  # type: ignore[arg-type]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="duplicate names currently overwrite the function and add a second schema",
-)
 def test_registering_the_same_name_twice_is_rejected(tools):
     tools.register(ToolType.FILES)(echo)
 

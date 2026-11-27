@@ -151,11 +151,21 @@ class ToolRegistry:
 
         Returns:
             A decorator that registers the function and returns it.
+
+        Raises:
+            TypeError: If the provided tool type is not valid.
+            ValueError: If a function with the same name is already registered.
         """
         if tool_type not in ToolType or not tool_type:
-            raise ValueError(f"Invalid tool type: {tool_type}")
+            raise TypeError(f"Invalid tool type: {tool_type}")
 
         def decorator(func: F) -> F:
+            # Validates the schema name is not already registered for the given tool type
+            if any(
+                func.__name__ == schema["function"]["name"]  # type: ignore[index]  # pyright: ignore[reportUnknownArgumentType]
+                for schema in self._schemas
+            ):
+                raise ValueError(f"Function '{func.__name__}' is already registered.")
             schema = func_to_schema(func)
             self._functions[func.__name__] = func  # key func name, value func
             # Add the schema to the quick lookup dictionary for the given tool type
