@@ -3,8 +3,9 @@ from typing import Annotated
 from pydantic import Field
 
 from ipsolver.defaults import ToolType
-from ipsolver.l2_tools.implementations import registry
 from ipsolver.l4_memory.memory_store import DuplicateEntryError, MemoryStore
+
+from ._registry import registry
 
 store = MemoryStore()
 

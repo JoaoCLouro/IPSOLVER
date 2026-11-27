@@ -152,6 +152,8 @@ class ToolRegistry:
         Returns:
             A decorator that registers the function and returns it.
         """
+        if tool_type not in ToolType or not tool_type:
+            raise ValueError(f"Invalid tool type: {tool_type}")
 
         def decorator(func: F) -> F:
             schema = func_to_schema(func)
