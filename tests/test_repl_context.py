@@ -1,5 +1,6 @@
 from unittest.mock import Mock
 
+from ipsolver.defaults import ToolType
 from ipsolver.l1_connection_shell.provider import MessageRole, QueryResult, ToolCall
 from ipsolver.l2_tools.registry import ToolRegistry
 from ipsolver.l3_loops import repl
@@ -23,7 +24,7 @@ def test_repl_sends_input_once_with_saved_context(tmp_path, monkeypatch):
     sandbox = Mock()
     registry = ToolRegistry()
 
-    @registry.register
+    @registry.register(ToolType.GIT)
     def git_status() -> str:
         return "Unused local execution"
 

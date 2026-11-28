@@ -25,7 +25,6 @@ from ipsolver.l1_connection_shell.provider import (
     QueryResult,
     ToolCall,
 )
-from ipsolver.l3_loops.agentloop import select_schemas
 
 # =========================
 # Fakes and builders
@@ -479,44 +478,3 @@ def test_real_client_against_a_server_that_hangs_up_gives_503(dropping_server: i
 
     assert result.err is not None
     assert result.err.error_code == 503
-
-
-def _schemas(*names: str) -> list[dict]:
-    return [{"function": {"name": n}} for n in names]
-
-
-ALL = _schemas(
-    "git_status",
-    "git_commit",
-    "read_file",
-    "create_directory",
-    "run_command",
-    "brand_new_tool",
-)
-
-
-def _names(result: list[dict]) -> list[str]:
-    return [s["function"]["name"] for s in result]
-
-
-def test_filesystem_request_drops_git_tools():
-    result = select_schemas(ALL, "list the directories in the root")
-    assert "git_status" not in _names(result)
-    assert "create_directory" in _names(result)
-
-
-def test_git_request_keeps_git_tools():
-    assert "git_commit" in _names(select_schemas(ALL, "commit my changes"))
-
-
-def test_no_keyword_returns_everything():
-    assert select_schemas(ALL, "hmm") == ALL
-
-
-def test_unknown_tools_always_sent():
-    assert "brand_new_tool" in _names(select_schemas(ALL, "read the file"))
-
-
-def test_order_is_preserved():
-    result = _names(select_schemas(ALL, "git and file work"))
-    assert result == [n for n in _names(ALL) if n in result]

@@ -13,7 +13,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from ipsolver.defaults import WORKSPACE_PATH
+from ipsolver.defaults import WORKSPACE_PATH, ToolType
 
 from ._registry import registry
 
@@ -374,7 +374,7 @@ def _local_config_is_set(key: str, path: str) -> bool:
         return False  # Git exits with 1 when the key is unset.
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def initialize_repository(
     path: Annotated[
         str,
@@ -421,7 +421,7 @@ def initialize_repository(
     return "\n".join(messages)
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_init() -> str:
     """
     Initialize a new Git repository in the workspace with 'main' as the initial branch.
@@ -432,7 +432,7 @@ def git_init() -> str:
     return _run_git(["init", "-b", "main"])
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_status() -> str:
     """
     Read the current repository state, including active branch or detached HEAD,
@@ -496,7 +496,7 @@ def git_status() -> str:
     return "\n".join(summary)
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_diff(
     staged: Annotated[
         bool,
@@ -554,7 +554,7 @@ def git_diff(
     return _run_git(command, redact=False) or "No differences found."
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_log(
     limit: Annotated[
         int,
@@ -580,7 +580,7 @@ def git_log(
     )
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_show(
     revision: Annotated[
         str,
@@ -605,7 +605,7 @@ def git_show(
     )
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_branch_list(
     include_remote: Annotated[
         bool,
@@ -630,7 +630,7 @@ def git_branch_list(
     return _run_git(command) or "No branches found."
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_branch_create(
     name: Annotated[
         str,
@@ -665,7 +665,7 @@ def git_branch_create(
     return f"Created branch '{name}'."
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_switch(
     branch: Annotated[
         str,
@@ -689,7 +689,7 @@ def git_switch(
     return f"Active branch is '{branch}'."
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_add(
     paths: Annotated[
         list[str],
@@ -715,7 +715,7 @@ def git_add(
     return f"Staged paths: {', '.join(paths)}"
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_unstage(
     paths: Annotated[
         list[str],
@@ -739,7 +739,7 @@ def git_unstage(
     return f"Unstaged paths: {', '.join(paths)}"
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_commit(
     message: Annotated[
         str,
@@ -764,7 +764,7 @@ def git_commit(
     return _run_git(["log", "-1", "--format=Committed %h: %s"], redact=False)
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_fetch(
     remote: Annotated[
         str,
@@ -788,7 +788,7 @@ def git_fetch(
     )
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_pull(
     remote: Annotated[
         str,
@@ -835,7 +835,7 @@ def git_pull(
     )
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_push(
     branch: Annotated[
         str,
@@ -889,7 +889,7 @@ def git_push(
     return _run_git(command, timeout=180) or f"Pushed '{branch}' to '{remote}'."
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_restore(
     paths: Annotated[
         list[str],
@@ -926,7 +926,7 @@ def git_restore(
     return f"Restored paths from staging: {', '.join(paths)}"
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_revert(
     revision: Annotated[
         str,
@@ -955,7 +955,7 @@ def git_revert(
     return _run_git(["revert", "--no-edit", resolved], timeout=120)
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_merge(
     branch: Annotated[
         str,
@@ -979,7 +979,7 @@ def git_merge(
     )
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_conflicts() -> str:
     """
     List workspace-relative paths of all files currently in an unmerged conflict state.
@@ -995,7 +995,7 @@ def git_conflicts() -> str:
     return "\n".join(paths) or "No unresolved conflicts."
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_stash_save(
     message: Annotated[
         str,
@@ -1027,7 +1027,7 @@ def git_stash_save(
     return output or "No changes to stash."
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_stash_list() -> str:
     """
     List all saved stash entries with their 'stash@{n}' references and descriptions.
@@ -1037,7 +1037,7 @@ def git_stash_list() -> str:
     return _run_git(["stash", "list"]) or "No stashes found."
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_stash_apply(
     stash: Annotated[
         str,
@@ -1065,7 +1065,7 @@ def git_stash_apply(
     )
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_remote_list() -> str:
     """
     List all configured Git remote names and their fetch/push URLs (credentials redacted).
@@ -1075,7 +1075,7 @@ def git_remote_list() -> str:
     return _run_git(["remote", "--verbose"]) or "No remotes configured."
 
 
-@registry.register
+@registry.register(ToolType.GIT)
 def git_blame(
     path: Annotated[
         str,

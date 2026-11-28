@@ -5,6 +5,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+from ipsolver.defaults import tool_type_from_input
 from ipsolver.l1_connection_shell.provider import (
     Message,
     MessageRole,
@@ -12,112 +13,6 @@ from ipsolver.l1_connection_shell.provider import (
     SandBox,
 )
 from ipsolver.l2_tools.registry import ToolRegistry
-
-_FILESYSTEM_TOOLS = frozenset(
-    {
-        "read_file",
-        "write_file",
-        "delete_file",
-        "create_file",
-        "create_directory",
-        "delete_directory",
-        "list_files_under_dir",
-        "list_directories_under_dir",
-        "file_system_under_dir",
-    }
-)
-_SHELL_TOOLS = frozenset({"run_command"})
-
-# Substring matches on the lowercased user input. A false positive only adds
-# tools, so these can be loose.
-_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "git": (
-        "git",
-        "commit",
-        "branch",
-        "merge",
-        "stash",
-        "push",
-        "pull",
-        "fetch",
-        "diff",
-        "blame",
-        "revert",
-        "rebase",
-        "checkout",
-        "repo",
-        "remote",
-        "conflict",
-        "staged",
-        "unstage",
-    ),
-    "filesystem": (
-        "file",
-        "folder",
-        "dir",
-        "path",
-        "workspace",
-        "read",
-        "write",
-        "create",
-        "delete",
-        "remove",
-        "list",
-        "content",
-        "save",
-        "open",
-    ),
-    "shell": (
-        "run",
-        "execute",
-        "command",
-        "shell",
-        "terminal",
-        "bash",
-        "script",
-        "install",
-        "build",
-        "test",
-        "python",
-        "npm",
-        "make",
-    ),
-}
-
-
-def _tool_group(name: str) -> str | None:
-    if name.startswith("git_"):
-        return "git"
-    if name in _FILESYSTEM_TOOLS:
-        return "filesystem"
-    if name in _SHELL_TOOLS:
-        return "shell"
-    return None  # unknown (e.g. newly added) tools are never filtered out
-
-
-def select_schemas(
-    schemas: list[dict[str, Any]], user_input: str
-) -> list[dict[str, Any]]:
-    """
-    Returns only the tool schemas relevant to the user's request, in their
-    original order. Order and content stay identical for the same input, so
-    the model's prompt prefix stays cacheable across loop iterations.
-
-    If no keyword matches, every tool is returned rather than guessing.
-    """
-    text = user_input.lower()
-    wanted = {
-        group
-        for group, words in _KEYWORDS.items()
-        if any(word in text for word in words)
-    }
-    if not wanted:
-        return schemas
-    return [
-        s
-        for s in schemas
-        if (group := _tool_group(s["function"]["name"])) is None or group in wanted
-    ]
 
 
 class ContextLimitExceededError(Exception):
@@ -190,7 +85,18 @@ class AgentLoop:
         """
         messages = history.copy()
         messages.append(Message(role=MessageRole.USER, content=user_input))
-        schemas = select_schemas(self.registry.get_schemas(), user_input)
+        tool_types = tool_type_from_input(user_input)
+        schemas: list[dict[str, Any]] = []
+
+        for tool_type in tool_types:
+            schemas.extend(self.registry.get_schemas_for_tool_type(tool_type))
+            # Adds a system message adding recommendations for the tool type to the conversation history
+            messages.append(
+                Message(
+                    role=MessageRole.SYSTEM,
+                    content=f"{tool_type.value}",
+                )
+            )
 
         for iteration in range(1, self.max_iterations + 1):
             logger.debug("iteration %d/%d", iteration, self.max_iterations)
