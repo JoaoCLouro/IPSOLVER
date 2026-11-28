@@ -18,7 +18,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.tree import Tree
 
-from ipsolver.defaults import WORKSPACE_PATH
+from ipsolver.defaults import WORKSPACE_PATH, ToolType
 
 from ._registry import registry
 
@@ -267,7 +267,7 @@ def _tree_for(path: str, max_depth: int) -> str:
         return f"Error: {e}"
 
 
-@registry.register
+@registry.register(ToolType.FILES)
 def read_file(
     path: Annotated[
         str,
@@ -302,7 +302,7 @@ def read_file(
     return text
 
 
-@registry.register
+@registry.register(ToolType.FILES)
 def write_file(
     path: Annotated[
         str,
@@ -330,7 +330,7 @@ def write_file(
     return f"Success: File '{path}' {action} ({len(content.encode('utf-8'))} bytes)."
 
 
-@registry.register
+@registry.register(ToolType.FILES)
 def delete_file(
     path: Annotated[
         str,
@@ -353,7 +353,7 @@ def delete_file(
     return f"Success: File '{path}' deleted successfully."
 
 
-@registry.register
+@registry.register(ToolType.FILES)
 def create_file(
     path: Annotated[
         str,
@@ -378,7 +378,7 @@ def create_file(
     return f"Success: File '{path}' created successfully."
 
 
-@registry.register
+@registry.register(ToolType.FILES)
 def create_directory(
     dir_path: Annotated[
         str,
@@ -401,7 +401,7 @@ def create_directory(
     return f"Success: Directory '{dir_path}' created successfully."
 
 
-@registry.register
+@registry.register(ToolType.FILES)
 def delete_directory(
     dir_path: Annotated[
         str,
@@ -436,7 +436,7 @@ def delete_directory(
     return f"Success: Directory '{dir_path}' deleted successfully."
 
 
-@registry.register
+@registry.register(ToolType.FILES)
 def list_files_under_dir(
     dir_path: Annotated[
         str,
@@ -452,7 +452,7 @@ def list_files_under_dir(
     return _list_under(dir_path, files=True)
 
 
-@registry.register
+@registry.register(ToolType.FILES)
 def list_directories_under_dir(
     dir_path: Annotated[
         str,
@@ -468,7 +468,7 @@ def list_directories_under_dir(
     return _list_under(dir_path, files=False)
 
 
-@registry.register
+@registry.register(ToolType.FILES)
 def file_system_under_dir(
     dir_path: Annotated[
         str,
@@ -485,7 +485,7 @@ def file_system_under_dir(
     return _tree_for(dir_path, DEFAULT_TREE_DEPTH)
 
 
-@registry.register
+@registry.register(ToolType.FILES)
 def explore_path(
     path: Annotated[
         str,
