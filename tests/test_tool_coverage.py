@@ -6,7 +6,7 @@ the wrong type, or under two, would be offered when it shouldn't be or never at 
 
 import pytest
 
-from ipsolver.defaults import ToolType
+from ipsolver.defaults import ToolType, tool_type_from_input
 from ipsolver.l2_tools.implementations._registry import registry
 
 # ALL is the selector's fallback ("every tool"), not a bucket that tools register under.
@@ -58,9 +58,19 @@ def test_every_schema_is_filed_under_exactly_one_type():
         ("read_file", ToolType.FILES),
         ("delete_directory", ToolType.FILES),
         ("run_command", ToolType.COMMAND),
+        ("setup_project", ToolType.PROJECT),
         ("remember", ToolType.MEMORY),
         ("recall", ToolType.MEMORY),
     ],
 )
 def test_representative_tools_are_filed_under_the_right_type(tool_name, tool_type):
     assert tool_name in names(registry.get_schemas_for_tool_type(tool_type))
+
+
+def test_project_setup_is_available_alongside_git_tools_for_a_mixed_request():
+    selected = tool_type_from_input(
+        "Configure CI, commit the changes and show git status"
+    )
+
+    assert ToolType.PROJECT in selected
+    assert ToolType.GIT in selected

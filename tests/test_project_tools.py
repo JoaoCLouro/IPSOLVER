@@ -1,0 +1,214 @@
+import json
+import os
+import tomllib
+import xml.etree.ElementTree as ET
+from http import HTTPStatus
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+import yaml
+
+from ipsolver.l1_connection_shell.sandbox import dispatch
+from ipsolver.l2_tools.implementations import registry, setup_project
+
+HOOKS = Path(".pre-commit-config.yaml")
+WORKFLOW = Path(".github/workflows/ci.yml")
+
+
+def test_java_template_creates_a_maven_project_in_the_requested_directory(workspace):
+    setup_project(
+        language=" Java ", name="my-app", path="apps/demo", component="template"
+    )
+
+    root = workspace / "apps/demo"
+    pom = ET.parse(root / "pom.xml")
+    assert pom.findtext("{*}artifactId") == "my-app"
+    assert (root / "src/main/java/com/example/App.java").is_file()
+    assert (root / "src/test/java").is_dir()
+    assert not (root / HOOKS).exists()
+    assert not (root / WORKFLOW).exists()
+    assert not (workspace / "pom.xml").exists()
+
+
+def test_python_template_keeps_the_distribution_name_and_creates_an_importable_package(
+    workspace,
+):
+    setup_project(language="python", name="my-app", component="template")
+
+    manifest = tomllib.loads((workspace / "pyproject.toml").read_text())
+    assert manifest["project"]["name"] == "my-app"
+    package = workspace / "src/my_app/__init__.py"
+    assert "my-app" in package.read_text()
+    assert (workspace / "tests").is_dir()
+
+
+def test_javascript_template_points_npm_at_the_generated_entry_point(workspace):
+    setup_project(language="javascript", component="template")
+
+    manifest = json.loads((workspace / "package.json").read_text())
+    assert manifest["name"] == "app"
+    assert (workspace / manifest["main"]).is_file()
+    assert (workspace / "test").is_dir()
+
+
+@pytest.mark.parametrize(
+    ("language", "manifest", "command"),
+    [
+        ("java", "pom.xml", "mvn --batch-mode verify"),
+        ("python", "pyproject.toml", "python -m unittest discover"),
+        ("javascript", "package.json", "npm run test"),
+    ],
+)
+def test_default_setup_combines_the_template_hooks_and_language_ci(
+    workspace, language, manifest, command
+):
+    setup_project(language=language)
+
+    assert (workspace / manifest).is_file()
+    assert (workspace / ".gitignore").is_file()
+    assert (workspace / HOOKS).is_file()
+    # BaseLoader keeps the GitHub Actions key "on" as a string.
+    workflow = yaml.load((workspace / WORKFLOW).read_text(), Loader=yaml.BaseLoader)
+    assert {"push", "pull_request"} <= set(workflow["on"])
+    commands = [
+        step["run"]
+        for job in workflow["jobs"].values()
+        for step in job["steps"]
+        if "run" in step
+    ]
+    assert any("pre-commit run --all-files" in run for run in commands)
+    assert any(command in run for run in commands)
+
+
+def test_pre_commit_alone_works_without_a_language_through_the_sandbox(workspace):
+    status, message = dispatch(registry, "setup_project", {"component": "pre-commit"})
+
+    assert status == HTTPStatus.OK, message
+    assert list(workspace.iterdir()) == [workspace / HOOKS]
+    config = yaml.safe_load((workspace / HOOKS).read_text())
+    hooks = {hook["id"] for repo in config["repos"] for hook in repo["hooks"]}
+    assert {
+        "trailing-whitespace",
+        "end-of-file-fixer",
+        "detect-private-key",
+        "check-merge-conflict",
+        "check-yaml",
+        "check-added-large-files",
+    } <= hooks
+
+
+def test_ci_alone_creates_only_the_workflow_and_its_hook_config(workspace):
+    setup_project(language="python", component="ci")
+
+    assert {p.relative_to(workspace) for p in workspace.rglob("*") if p.is_file()} == {
+        WORKFLOW,
+        HOOKS,
+    }
+
+
+def test_rerun_restores_missing_files_and_keeps_user_edits(workspace):
+    setup_project(language="python")
+    (workspace / HOOKS).write_text("# Custom hooks\nrepos: []\n")
+    (workspace / WORKFLOW).unlink()
+
+    result = setup_project(language="python")
+
+    assert (workspace / HOOKS).read_text() == "# Custom hooks\nrepos: []\n"
+    assert (workspace / WORKFLOW).is_file()
+    assert f"Created: {WORKFLOW.as_posix()}" in result
+    assert "Created: none" in setup_project(language="python")
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error"),
+    [
+        ({"language": "go"}, "Choose a project language"),
+        ({"component": "ci"}, "Choose a project language"),
+        ({"component": "deploy"}, "Choose a component"),
+        ({"language": "java", "name": "../bad"}, "project name"),
+        ({"language": "python", "name": "class"}, "Python keyword"),
+    ],
+)
+def test_invalid_arguments_report_an_error_without_creating_files(
+    workspace, arguments, error
+):
+    status, message = dispatch(registry, "setup_project", arguments)
+
+    assert status == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert error in message
+    assert not list(workspace.iterdir())
+
+
+@pytest.mark.parametrize("path", ["..", ".git/hooks"])
+def test_project_root_must_be_in_the_workspace_and_outside_git(workspace, path):
+    with pytest.raises(PermissionError, match="Access denied"):
+        setup_project(language="java", path=path)
+    assert not list(workspace.iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires directory symlinks")
+def test_symlinked_workflow_directory_cannot_redirect_setup_writes(workspace, outside):
+    link = workspace / ".github"
+    link.symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(PermissionError, match="outside the workspace"):
+        setup_project(language="java")
+
+    assert list(workspace.iterdir()) == [link]
+    assert not list(outside.iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires file symlinks")
+def test_hook_config_cannot_redirect_to_another_workspace_file(workspace):
+    target = workspace / "other.yaml"
+    (workspace / HOOKS).symlink_to(target)
+
+    with pytest.raises(ValueError, match="symbolic link"):
+        setup_project(component="pre-commit")
+
+    assert not target.exists()
+    assert (workspace / HOOKS).is_symlink()
+
+
+def test_setup_preserves_a_directory_at_the_manifest_path(workspace):
+    manifest = workspace / "pom.xml"
+    manifest.mkdir()
+
+    with pytest.raises(ValueError, match="regular file"):
+        setup_project(language="java")
+
+    assert list(workspace.iterdir()) == [manifest]
+    assert manifest.is_dir()
+
+
+def test_conflicting_layout_is_reported_before_creating_any_files(workspace):
+    blocker = workspace / "src"
+    blocker.write_text("existing file")
+
+    with pytest.raises(NotADirectoryError):
+        setup_project(language="java")
+
+    assert list(workspace.iterdir()) == [blocker]
+    assert blocker.read_text() == "existing file"
+
+
+def test_failed_write_is_cleaned_up_so_setup_can_retry(workspace, monkeypatch):
+    config = workspace / HOOKS
+    original_open = Path.open
+
+    def open_with_write_failure(path, mode="r", *args, **kwargs):
+        handle = original_open(path, mode, *args, **kwargs)
+        if path == config and mode == "x":
+            handle.write("partial")
+            handle.write = Mock(side_effect=OSError("disk full"))
+        return handle
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", open_with_write_failure)
+        with pytest.raises(OSError, match="disk full"):
+            setup_project(component="pre-commit")
+
+    assert not config.exists()
+    setup_project(component="pre-commit")
+    assert yaml.safe_load(config.read_text())["repos"]
