@@ -1,4 +1,5 @@
 import os
+import re
 from enum import Enum
 from pathlib import Path
 
@@ -80,6 +81,29 @@ FILE_ALIASES = [
 ]
 MEMORY_ALIASES = ["memory", "store", "retrieve", "remember", "recall"]
 COMMAND_ALIASES = ["command", "execute", "run", "shell", "terminal", "bash", "script"]
+PROJECT_ALIASES = [
+    "project",
+    "template",
+    "scaffold",
+    "scaffolding",
+    "bootstrap",
+    "boilerplate",
+    "maven",
+    "pom",
+    "pre-commit",
+    "pre-commits",
+    "precommit",
+    "precommits",
+    "pre commit",
+    "pre commits",
+    "github actions",
+    "ci",
+    "pipeline",
+    "continuous integration",
+    "trailing whitespace",
+    "trailing spaces",
+    "detect private keys",
+]
 
 
 class ToolType(Enum):
@@ -108,6 +132,10 @@ class ToolType(Enum):
         " destructive operations (e.g., rm -rf, system-wide changes) unless"
         " explicitly authorized."
     )
+    PROJECT = (
+        "Use setup_project to scaffold a project or configure pre-commit and"
+        " GitHub Actions. Target the intended repository root and preserve existing files."
+    )
     ALL = (
         "Prefer read-only inspection before state-mutating actions. Scope"
         " operations to the workspace, avoid destructive or irreversible"
@@ -133,8 +161,15 @@ def tool_type_from_input(input_str: str) -> list[ToolType]:
         ToolType.MEMORY: sum(alias in input_lower for alias in MEMORY_ALIASES),
         ToolType.COMMAND: sum(alias in input_lower for alias in COMMAND_ALIASES),
     }
-    return [
-        tool_type
-        for tool_type, count in counts.items()
-        if count >= max(counts.values())
-    ] or [ToolType.ALL]
+    best = max(counts.values())
+    selected = [
+        tool_type for tool_type, count in counts.items() if count and count == best
+    ]
+    # Project setup can accompany a Git or file operation in the same request.
+    if any(
+        re.search(rf"\b{re.escape(alias)}\b", input_lower) for alias in PROJECT_ALIASES
+    ):
+        selected.append(ToolType.PROJECT)
+    return selected or [
+        tool_type for tool_type in ToolType if tool_type is not ToolType.ALL
+    ]

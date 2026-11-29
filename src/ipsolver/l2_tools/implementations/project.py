@@ -1,0 +1,148 @@
+"""Generate project files in the sandbox from the bundled starter templates."""
+
+import keyword
+import re
+from enum import StrEnum
+from pathlib import Path
+from textwrap import indent
+from typing import Annotated, Literal
+
+from pydantic import Field
+
+from ipsolver.defaults import ToolType
+
+from ._registry import registry
+from .files import _resolve_safe_path
+
+_TEMPLATES = Path(__file__).with_name("project_templates")
+
+
+class ProjectLanguage(StrEnum):
+    JAVA = "java"
+    PYTHON = "python"
+    JAVASCRIPT = "javascript"
+
+
+def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str]:
+    if not re.fullmatch(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*", name):
+        raise ValueError(
+            "Use a project name starting with a lowercase letter, with lowercase "
+            "letters or digits separated by optional hyphens or underscores."
+        )
+
+    # E.g. a project named "my-app" keeps that name in its manifest and imports as "my_app" in Python
+    module = name.replace("-", "_")
+    if language is ProjectLanguage.PYTHON and keyword.iskeyword(module):
+        raise ValueError(
+            f"'{module}' is a Python keyword. Choose another project name."
+        )
+
+    directory = _TEMPLATES / language
+    files = {}
+    for template in sorted(directory.rglob("*.tmpl")):
+        relative = template.relative_to(directory).as_posix().removesuffix(".tmpl")
+        files[relative.replace("__MODULE__", module)] = template.read_text(
+            encoding="utf-8"
+        ).replace("__PROJECT_NAME__", name)
+    return files
+
+
+def _create_missing(root: Path, files: dict[str, str]) -> str:
+    # Validate the whole layout before creating any files. A link in an existing
+    # source or workflow directory must not redirect a write elsewhere.
+    for relative in files:
+        target = root / relative
+        if _resolve_safe_path(str(target)) != target:
+            raise ValueError(f"Template path '{relative}' contains a symbolic link.")
+        if target.exists() and not target.is_file():
+            raise ValueError(f"Expected a regular file at '{target}'.")
+        for parent in target.parents:
+            if parent.exists() and not parent.is_dir():
+                raise NotADirectoryError(f"Expected a directory at '{parent}'.")
+
+    created = []
+    kept = []
+    for relative, content in files.items():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            # Exclusive creation preserves existing files even if two setup calls overlap.
+            handle = target.open("x", encoding="utf-8", newline="\n")
+        except FileExistsError:
+            kept.append(relative)
+            continue
+        try:
+            with handle:
+                handle.write(content)
+        except OSError:
+            target.unlink(missing_ok=True)
+            raise
+        created.append(relative)
+
+    return (
+        f"Project directory: {root}\nCreated: {', '.join(created) or 'none'}"
+        f"\nKept existing: {', '.join(kept) or 'none'}"
+    )
+
+
+@registry.register(ToolType.PROJECT)
+def setup_project(
+    language: Annotated[
+        str,
+        Field(
+            description="java (Maven), python, or javascript (npm). Optional for pre-commit alone."
+        ),
+    ] = "",
+    name: Annotated[
+        str,
+        Field(description="Package or artifact name for a new project, e.g. my-app."),
+    ] = "app",
+    path: Annotated[
+        str,
+        Field(
+            description="Repository root relative to the workspace. Defaults to the workspace itself."
+        ),
+    ] = ".",
+    component: Annotated[
+        Literal["all", "template", "pre-commit", "ci"],
+        Field(
+            description="Generate everything, just the language template, just hooks, or CI with its hooks."
+        ),
+    ] = "all",
+) -> str:
+    """Create missing project files, preserving existing files and reporting which were kept.
+
+    Use the repository root so GitHub discovers the workflow. CI runs pre-commit and
+    the language checks on pushes and pull requests. The sandbox Git tools bypass hooks.
+    """
+    if component not in ("all", "template", "pre-commit", "ci"):
+        raise ValueError("Choose a component: all, template, pre-commit, or ci.")
+    root = _resolve_safe_path(path)
+    files: dict[str, str] = {}
+    if component != "pre-commit":
+        try:
+            project_language = ProjectLanguage(language.strip().lower())
+        except ValueError:
+            raise ValueError(
+                f"Choose a project language: {', '.join(ProjectLanguage)}."
+            ) from None
+
+        if component in ("all", "template"):
+            files = _starter_files(project_language, name)
+        if component in ("all", "ci"):
+            workflow = (_TEMPLATES / "ci.yml").read_text(encoding="utf-8")
+            steps = (_TEMPLATES / "ci" / f"{project_language}.yml").read_text(
+                encoding="utf-8"
+            )
+            # Match the indentation of the existing steps in the shared workflow.
+            files[".github/workflows/ci.yml"] = workflow + indent(steps, "      ")
+
+    if component != "template":
+        files[".pre-commit-config.yaml"] = (_TEMPLATES / "pre-commit.yaml").read_text(
+            encoding="utf-8"
+        )
+
+    result = _create_missing(root, files)
+    if ".pre-commit-config.yaml" in files:
+        result += "\nTo enable local hooks in a Git checkout, run: pre-commit install"
+    return result

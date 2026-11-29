@@ -10,3 +10,4 @@ from ._registry import registry as registry
 from .commands import run_command as run_command
 from .files import read_file as read_file
 from .files import write_file as write_file
+from .project import setup_project as setup_project
