@@ -39,11 +39,16 @@ def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str]:
 
     directory = _TEMPLATES / language
     files = {}
-    for template in sorted(directory.rglob("*.tmpl")):
-        relative = template.relative_to(directory).as_posix().removesuffix(".tmpl")
-        files[relative.replace("__MODULE__", module)] = template.read_text(
-            encoding="utf-8"
-        ).replace("__PROJECT_NAME__", name)
+    for template in sorted(directory.rglob("*")):
+        relative = template.relative_to(directory)
+        # Installing the harness can leave bytecode alongside the Python starter.
+        if "__pycache__" in relative.parts or template.suffix in (".pyc", ".pyo"):
+            continue
+        if template.is_file(follow_symlinks=False):
+            destination = relative.as_posix().replace("__module__", module)
+            files[destination] = template.read_text(encoding="utf-8").replace(
+                "__PROJECT_NAME__", name
+            )
     return files
 
 

@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from ipsolver.l1_connection_shell.sandbox import dispatch
-from ipsolver.l2_tools.implementations import registry, setup_project
+from ipsolver.l2_tools.implementations import project, registry, setup_project
 
 HOOKS = Path(".pre-commit-config.yaml")
 WORKFLOW = Path(".github/workflows/ci.yml")
@@ -25,7 +25,7 @@ def test_java_template_creates_a_maven_project_in_the_requested_directory(worksp
     pom = ET.parse(root / "pom.xml")
     assert pom.findtext("{*}artifactId") == "my-app"
     assert (root / "src/main/java/com/example/App.java").is_file()
-    assert (root / "src/test/java").is_dir()
+    assert (root / "src/test/java/.gitkeep").is_file()
     assert not (root / HOOKS).exists()
     assert not (root / WORKFLOW).exists()
     assert not (workspace / "pom.xml").exists()
@@ -40,7 +40,7 @@ def test_python_template_keeps_the_distribution_name_and_creates_an_importable_p
     assert manifest["project"]["name"] == "my-app"
     package = workspace / "src/my_app/__init__.py"
     assert "my-app" in package.read_text()
-    assert (workspace / "tests").is_dir()
+    assert (workspace / "tests/.gitkeep").is_file()
 
 
 def test_javascript_template_points_npm_at_the_generated_entry_point(workspace):
@@ -49,7 +49,28 @@ def test_javascript_template_points_npm_at_the_generated_entry_point(workspace):
     manifest = json.loads((workspace / "package.json").read_text())
     assert manifest["name"] == "app"
     assert (workspace / manifest["main"]).is_file()
-    assert (workspace / "test").is_dir()
+    assert (workspace / "test/.gitkeep").is_file()
+
+
+def test_starter_copies_plain_filenames_and_ignores_python_bytecode(
+    workspace, monkeypatch
+):
+    templates = workspace / "templates"
+    source = templates / "python" / "docs"
+    source.mkdir(parents=True)
+    (source / "LICENSE").write_text("License for __PROJECT_NAME__\n")
+    (source / ".editorconfig").write_text("root = true\n")
+    (source / "__pycache__").mkdir()
+    (source / "__pycache__" / "CACHEDIR.TAG").write_text("cache metadata\n")
+    (source / "legacy.pyc").write_bytes(b"\xff")
+    monkeypatch.setattr(project, "_TEMPLATES", templates)
+
+    setup_project(language="python", name="my-app", path="demo", component="template")
+
+    docs = workspace / "demo/docs"
+    assert {path.name for path in docs.iterdir()} == {"LICENSE", ".editorconfig"}
+    assert (docs / "LICENSE").read_text() == "License for my-app\n"
+    assert (docs / ".editorconfig").read_text() == "root = true\n"
 
 
 @pytest.mark.parametrize(
