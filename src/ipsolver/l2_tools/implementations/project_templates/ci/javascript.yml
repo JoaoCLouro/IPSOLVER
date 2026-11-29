@@ -1,0 +1,14 @@
+- uses: actions/setup-node@v4
+  with:
+    node-version: '22'
+- name: Install dependencies
+  run: |
+    if [ -f package-lock.json ] || [ -f npm-shrinkwrap.json ]; then
+      npm ci
+    else
+      npm install
+    fi
+- name: Run project checks
+  run: |
+    npm run build --if-present
+    npm run test --if-present
