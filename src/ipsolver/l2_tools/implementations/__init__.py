@@ -12,3 +12,4 @@ from .commands import run_command as run_command
 from .files import read_file as read_file
 from .files import write_file as write_file
 from .project import setup_project as setup_project
+from .project import write_project_test as write_project_test

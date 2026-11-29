@@ -59,6 +59,7 @@ def test_every_schema_is_filed_under_exactly_one_type():
         ("delete_directory", ToolType.FILES),
         ("run_command", ToolType.COMMAND),
         ("setup_project", ToolType.PROJECT),
+        ("write_project_test", ToolType.PROJECT),
         ("remember", ToolType.MEMORY),
         ("recall", ToolType.MEMORY),
     ],
@@ -74,3 +75,29 @@ def test_project_setup_is_available_alongside_git_tools_for_a_mixed_request():
 
     assert ToolType.PROJECT in selected
     assert ToolType.GIT in selected
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Create a JavaScript project",
+        "Create a JavaScript app",
+        "Create a JS app",
+        "Set up a Node.js application",
+        "Create an app using JavaScript",
+    ],
+)
+def test_javascript_scaffolding_offers_project_setup_first(prompt):
+    selected = tool_type_from_input(prompt)
+
+    assert selected[0] is ToolType.PROJECT
+    assert ToolType.COMMAND not in selected
+
+
+def test_javascript_file_and_script_requests_keep_their_own_tools():
+    assert tool_type_from_input("Read a JavaScript file") == [ToolType.FILES]
+    assert tool_type_from_input("Run a JavaScript script") == [ToolType.COMMAND]
+
+
+def test_writing_unit_tests_offers_project_tools():
+    assert ToolType.PROJECT in tool_type_from_input("Write unit tests for the cart")

@@ -24,6 +24,11 @@ def test_java_template_creates_a_maven_project_in_the_requested_directory(worksp
     root = workspace / "apps/demo"
     pom = ET.parse(root / "pom.xml")
     assert pom.findtext("{*}artifactId") == "my-app"
+    assert "junit-jupiter" in [
+        dep.findtext("{*}artifactId")
+        for dep in pom.findall(".//{*}dependency")
+        if dep.findtext("{*}scope") == "test"
+    ]
     assert (root / "src/main/java/com/example/App.java").is_file()
     assert (root / "src/test/java/.gitkeep").is_file()
     assert not (root / HOOKS).exists()
@@ -43,13 +48,31 @@ def test_python_template_keeps_the_distribution_name_and_creates_an_importable_p
     assert (workspace / "tests/.gitkeep").is_file()
 
 
-def test_javascript_template_points_npm_at_the_generated_entry_point(workspace):
-    setup_project(language="javascript", component="template")
+@pytest.mark.parametrize(
+    ("language", "arguments", "directory"),
+    [
+        ("JavaScript", {}, "."),
+        ("js", {"path": "apps/web"}, "apps/web"),
+        ("Node.js", {"path": "src"}, "src"),
+    ],
+)
+def test_javascript_setup_places_the_manifest_at_the_requested_root(
+    workspace, language, arguments, directory
+):
+    status, message = dispatch(
+        registry, "setup_project", {"language": language, **arguments}
+    )
+    assert status == HTTPStatus.OK, message
 
-    manifest = json.loads((workspace / "package.json").read_text())
+    root = workspace / directory
+    manifest = json.loads((root / "package.json").read_text())
     assert manifest["name"] == "app"
-    assert (workspace / manifest["main"]).is_file()
-    assert (workspace / "test/.gitkeep").is_file()
+    assert manifest["main"] == "src/index.js"
+    assert (root / manifest["main"]).is_file()
+    assert (root / "test/.gitkeep").is_file()
+    assert (root / HOOKS).is_file()
+    assert (root / WORKFLOW).is_file()
+    assert list(workspace.rglob("package.json")) == [root / "package.json"]
 
 
 def test_starter_copies_plain_filenames_and_ignores_python_bytecode(
@@ -233,3 +256,40 @@ def test_failed_write_is_cleaned_up_so_setup_can_retry(workspace, monkeypatch):
     assert not config.exists()
     setup_project(component="pre-commit")
     assert yaml.safe_load(config.read_text())["repos"]
+
+
+@pytest.mark.parametrize(
+    ("language", "destination"),
+    [
+        ("python", "tests/test_shopping_cart.py"),
+        ("js", "test/shopping_cart.test.js"),
+        ("java", "src/test/java/com/example/ShoppingCartTest.java"),
+    ],
+)
+def test_write_project_test_uses_discoverable_names_and_preserves_edits(
+    workspace, language, destination
+):
+    args = {
+        "language": language,
+        "name": "shopping_cart",
+        "path": "store",
+        "content": "first\n",
+    }
+    status, result = dispatch(registry, "write_project_test", args)
+    assert status == HTTPStatus.OK, result
+    status, result = dispatch(
+        registry, "write_project_test", {**args, "content": "second\n"}
+    )
+    assert status == HTTPStatus.OK, result
+    assert "Kept existing" in result
+    assert (workspace / "store" / destination).read_text() == "first\n"
+
+
+def test_write_project_test_rejects_paths_in_test_name(workspace):
+    status, _ = dispatch(
+        registry,
+        "write_project_test",
+        {"language": "python", "name": "../escape", "content": "pass"},
+    )
+    assert status == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert not list(workspace.iterdir())

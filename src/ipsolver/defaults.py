@@ -84,6 +84,8 @@ COMMAND_ALIASES = ["command", "execute", "run", "shell", "terminal", "bash", "sc
 PROJECT_ALIASES = [
     "project",
     "template",
+    "test",
+    "tests",
     "scaffold",
     "scaffolding",
     "bootstrap",
@@ -134,7 +136,7 @@ class ToolType(Enum):
     )
     PROJECT = (
         "Use setup_project to scaffold a project or configure pre-commit and"
-        " GitHub Actions. Target the intended repository root and preserve existing files."
+        " GitHub Actions. Omit path unless the user specifies a project root. The template creates src itself. Use write_project_test to add a test."
     )
     ALL = (
         "Prefer read-only inspection before state-mutating actions. Scope"
@@ -159,7 +161,9 @@ def tool_type_from_input(input_str: str) -> list[ToolType]:
         ToolType.GIT: sum(alias in input_lower for alias in GIT_ALIASES),
         ToolType.FILES: sum(alias in input_lower for alias in FILE_ALIASES),
         ToolType.MEMORY: sum(alias in input_lower for alias in MEMORY_ALIASES),
-        ToolType.COMMAND: sum(alias in input_lower for alias in COMMAND_ALIASES),
+        ToolType.COMMAND: sum(
+            bool(re.search(rf"\b{alias}", input_lower)) for alias in COMMAND_ALIASES
+        ),
     }
     best = max(counts.values())
     selected = [
@@ -168,8 +172,14 @@ def tool_type_from_input(input_str: str) -> list[ToolType]:
     # Project setup can accompany a Git or file operation in the same request.
     if any(
         re.search(rf"\b{re.escape(alias)}\b", input_lower) for alias in PROJECT_ALIASES
+    ) or (
+        re.search(r"\b(?:javascript|js|node(?:\.?js)?|npm)\b", input_lower)
+        and re.search(r"\b(?:application|app|package)\b", input_lower)
+        and re.search(
+            r"\b(?:new|create|make|build|setup|set up|initialize)\b", input_lower
+        )
     ):
-        selected.append(ToolType.PROJECT)
+        selected.insert(0, ToolType.PROJECT)
     return selected or [
         tool_type for tool_type in ToolType if tool_type is not ToolType.ALL
     ]

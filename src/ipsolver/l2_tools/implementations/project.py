@@ -23,6 +23,18 @@ class ProjectLanguage(StrEnum):
     JAVASCRIPT = "javascript"
 
 
+def _project_language(language: str) -> ProjectLanguage:
+    normalized = language.strip().lower()
+    if normalized in ("js", "node", "node.js", "nodejs", "npm"):
+        return ProjectLanguage.JAVASCRIPT
+    try:
+        return ProjectLanguage(normalized)
+    except ValueError:
+        raise ValueError(
+            f"Choose a project language: {', '.join(ProjectLanguage)}."
+        ) from None
+
+
 def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str]:
     if not re.fullmatch(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*", name):
         raise ValueError(
@@ -105,7 +117,7 @@ def setup_project(
     path: Annotated[
         str,
         Field(
-            description="Repository root relative to the workspace. Defaults to the workspace itself."
+            description="Omit to use the workspace root. Supply only the project destination requested by the user. The template creates src inside it."
         ),
     ] = ".",
     component: Annotated[
@@ -125,12 +137,7 @@ def setup_project(
     root = _resolve_safe_path(path)
     files: dict[str, str] = {}
     if component != "pre-commit":
-        try:
-            project_language = ProjectLanguage(language.strip().lower())
-        except ValueError:
-            raise ValueError(
-                f"Choose a project language: {', '.join(ProjectLanguage)}."
-            ) from None
+        project_language = _project_language(language)
 
         if component in ("all", "template"):
             files = _starter_files(project_language, name)
@@ -151,3 +158,51 @@ def setup_project(
     if ".pre-commit-config.yaml" in files:
         result += "\nTo enable local hooks in a Git checkout, run: pre-commit install"
     return result
+
+
+@registry.register(ToolType.PROJECT)
+def write_project_test(
+    language: Annotated[
+        str,
+        Field(
+            description="java (JUnit Jupiter), python (unittest), or javascript (node:test)."
+        ),
+    ],
+    name: Annotated[
+        str,
+        Field(
+            description="Test subject without a path or extension, e.g. calculator or shopping_cart."
+        ),
+    ],
+    content: Annotated[
+        str,
+        Field(
+            description="Complete test source. For Java use package com.example and a class such as ShoppingCartTest for shopping_cart."
+        ),
+    ],
+    path: Annotated[
+        str,
+        Field(
+            description="Project root relative to the workspace. Omit for the workspace root."
+        ),
+    ] = ".",
+) -> str:
+    """Add a test to a scaffolded project. Choose its directory and filename automatically and preserve existing tests."""
+    lang = _project_language(language)
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)*", name):
+        raise ValueError(
+            "Use a test subject containing letters, digits and optional underscores."
+        )
+    if not content.strip():
+        raise ValueError("Provide complete test source.")
+    root = _resolve_safe_path(path)
+    if lang is ProjectLanguage.JAVA:
+        class_name = (
+            "".join(part[0].upper() + part[1:] for part in name.split("_")) + "Test"
+        )
+        destination = f"src/test/java/com/example/{class_name}.java"
+    elif lang is ProjectLanguage.PYTHON:
+        destination = f"tests/test_{name}.py"
+    else:
+        destination = f"test/{name}.test.js"
+    return _create_missing(root, {destination: content})
