@@ -120,6 +120,7 @@ def _run_harness() -> None:
     """
 
     _load_envvars()
+    # print("MODE =", os.getenv("MODE"), "| KEY set:", bool(os.getenv("OPENROUTER_API_KEY")))
 
     if os.getenv("MODE", "local").lower() == "local":
         ptype = ProviderType.OLLAMA
@@ -151,7 +152,7 @@ def _load_envvars() -> None:
         None
     """
 
-    mode_str = os.getenv("mode", "local").lower()
+    mode_str = os.getenv("MODE", "local").lower()
 
     if mode_str not in [Mode.LOCAL.value, Mode.CLOUD.value]:
         mode_str = "local"  # Default to local if invalid mode is provided
@@ -159,18 +160,18 @@ def _load_envvars() -> None:
     if mode_str == Mode.CLOUD.value and not os.getenv("OPENROUTER_API_KEY"):
         sys.exit("MODE=cloud requires OPENROUTER_API_KEY in your .env")
 
-    ollama_url = os.getenv("ollama_url", OLLAMA_LOCAL_URL)
+    ollama_url = os.getenv("OLLAMA_LOCAL_URL", OLLAMA_LOCAL_URL)
 
     if ollama_url == "":
         ollama_url = OLLAMA_LOCAL_URL
 
-    sandbox_url = os.getenv("sandbox_url", SANDBOX_LOCAL_URL)
+    sandbox_url = os.getenv("SANDBOX_LOCAL_URL", SANDBOX_LOCAL_URL)
 
     if sandbox_url == "":
         sandbox_url = SANDBOX_LOCAL_URL
 
-    context_length = os.getenv("context_length", "16384")
-    max_tokens = os.getenv("max_tokens", "8192")
+    context_length = os.getenv("CONTEXT_LENGTH", "16384")
+    max_tokens = os.getenv("MAX_TOKENS", "8192")
 
     os.environ["MODE"] = mode_str
     os.environ["OLLAMA_LOCAL_URL"] = ollama_url
