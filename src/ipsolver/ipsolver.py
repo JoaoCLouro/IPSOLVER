@@ -121,14 +121,18 @@ def _run_harness() -> None:
 
     _load_envvars()
 
-    type = (
-        ProviderType.OLLAMA
-        if os.getenv("MODE", "local").lower() == "local"
-        else ProviderType.OPENROUTER
-    )
+    if os.getenv("MODE", "local").lower() == "local":
+        ptype = ProviderType.OLLAMA
+        pmodel = os.getenv("OLLAMA_MODEL", "qwen3:4b")
+    elif os.getenv("MODE", "local").lower() == "cloud":
+        ptype = ProviderType.OPENROUTER
+        pmodel = os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini")
+    else:  # .env is badly configured => default is ollama
+        ptype = ProviderType.OLLAMA
+        pmodel = os.getenv("OLLAMA_MODEL", "qwen3:4b")
 
     agentloop = AgentLoop(
-        client=Provider(type, model=os.getenv("OLLAMA_MODEL", "qwen3:4b")),
+        client=Provider(ptype, model=pmodel),
         sandbox=SandBox(),
         registry=registry,
     )
@@ -148,14 +152,23 @@ def _load_envvars() -> None:
     """
 
     mode_str = os.getenv("mode", "local").lower()
+
     if mode_str not in [Mode.LOCAL.value, Mode.CLOUD.value]:
         mode_str = "local"  # Default to local if invalid mode is provided
+
+    if mode_str == Mode.CLOUD.value and not os.getenv("OPENROUTER_API_KEY"):
+        sys.exit("MODE=cloud requires OPENROUTER_API_KEY in your .env")
+
     ollama_url = os.getenv("ollama_url", OLLAMA_LOCAL_URL)
+
     if ollama_url == "":
         ollama_url = OLLAMA_LOCAL_URL
+
     sandbox_url = os.getenv("sandbox_url", SANDBOX_LOCAL_URL)
+
     if sandbox_url == "":
         sandbox_url = SANDBOX_LOCAL_URL
+
     context_length = os.getenv("context_length", "16384")
     max_tokens = os.getenv("max_tokens", "8192")
 

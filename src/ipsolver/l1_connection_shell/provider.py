@@ -6,14 +6,14 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
-from typing import Any
+from typing import Any, cast
 
 logger = logging.getLogger(__name__)
 
 import httpx
 from ollama import ChatResponse, Client, ResponseError
 
-from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
+from ipsolver.defaults import OLLAMA_LOCAL_URL, OPENROUTER_URL, SANDBOX_LOCAL_URL
 
 """
     A module for managing connections to different types of services.
@@ -275,7 +275,7 @@ class Provider:
         """
 
         self.provider = provider
-        self._client: Client | None
+        self._client: Client | httpx.Client | None
         if provider == ProviderType.OLLAMA:
             self.model = model
             self._client = Client(
@@ -323,8 +323,18 @@ class Provider:
 
         else:
             self.model = model
-            # NOT YET IMPLEMENTED: self._client = OpenRouterClient(model=model, api_key=os.getenv("OPENROUTER_API_KEY"))
             self._client = None
+            if not dry_run:
+                key = os.getenv("OPENROUTER_API_KEY", "")
+                if not key:
+                    raise QueryError(
+                        HTTPStatus.UNAUTHORIZED.value, "OPENROUTER_API_KEY is not set."
+                    )
+                self._client = httpx.Client(
+                    base_url=OPENROUTER_URL,
+                    headers={"Authorization": f"Bearer {key}"},
+                    timeout=httpx.Timeout(120.0, connect=30.0),
+                )
 
     # ==========================
     # Public Query Functions
@@ -391,8 +401,12 @@ class Provider:
 
         # Use the Ollama client to send the message
         assert self._client is not None
+        client = cast(
+            Client, self._client
+        )  # typechecker fix for mypy, no runtime effects
+
         try:
-            stream: Iterator[ChatResponse] = self._client.chat(
+            stream: Iterator[ChatResponse] = client.chat(
                 model=self.model,
                 messages=wire_messages,
                 tools=tool_schemas or None,

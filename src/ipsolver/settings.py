@@ -14,6 +14,9 @@ class Settings(BaseSettings):
     """
 
     OLLAMA_MODEL: str = Field(default="qwen3:1.7b", min_length=1)
+    OPENROUTER_MODEL: str = Field(
+        default="deepseek/deepseek-v4-flash:free", min_length=1
+    )
     MAX_TOKENS: int = Field(default=16384, gt=0)
     CONTEXT_LENGTH: int = Field(default=16384, gt=0)
     MAX_RAM: int = Field(default=10, gt=0)

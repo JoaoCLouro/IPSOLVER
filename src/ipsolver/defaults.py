@@ -4,6 +4,7 @@ from pathlib import Path
 
 OLLAMA_LOCAL_URL = os.getenv("OLLAMA_LOCAL_URL", "http://ollama:11434")
 SANDBOX_LOCAL_URL = os.getenv("SANDBOX_LOCAL_URL", "http://localhost:8080")
+OPENROUTER_URL = os.getenv("OPENROUTER_URL", "https://openrouter.ai/api/v1")
 
 # mapping of python types to JSON schema types
 TYPE_MAP: dict[type, str] = {
