@@ -57,6 +57,33 @@ def main():
     if debug_mode:
         logging.getLogger("httpcore").setLevel(logging.WARNING)
         logging.getLogger("httpx").setLevel(logging.WARNING)
+    try:
+        Settings(_env_file=ENV_PATH)
+    except ValueError as e:
+        print(f"Error initializing settings: {e}")
+        sys.exit(1)
+
+    args = sys.argv[1:]
+    mode = ""
+    if args and args[0] in ("harness", "sandbox"):
+        mode = args[0]
+        flags = set(args[1:])
+    else:
+        # default to harness if first arg is a flag or empty
+        mode = "harness"
+        flags = set(args)
+
+    debug_mode = "--debug" in flags
+    logging.basicConfig(
+        level=logging.DEBUG if debug_mode else logging.WARNING,
+        stream=sys.stderr,
+    )
+
+    # this is for these libraries to be silent unless critial bugs appeared
+    # can be removed, --debug mode will be + bloated but with + info
+    if debug_mode:
+        logging.getLogger("httpcore").setLevel(logging.WARNING)
+        logging.getLogger("httpx").setLevel(logging.WARNING)
 
     if mode == "harness":
         no_ui = (
@@ -101,7 +128,7 @@ def _run_harness() -> None:
     )
 
     agentloop = AgentLoop(
-        client=Provider(type, type, model=os.getenv("OLLAMA_MODEL", "qwen3:4b")),
+        client=Provider(type, model=os.getenv("OLLAMA_MODEL", "qwen3:4b")),
         sandbox=SandBox(),
         registry=registry,
     )
