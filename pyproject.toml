@@ -8,7 +8,6 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
-    "llmlingua>=0.2.2",
     "nltk>=3.10.4",
     "numpy>=2.5.4",
     "ollama>=0.6.3",
@@ -16,6 +15,11 @@ dependencies = [
     "pydantic-settings>=2.16.3",
     "sumy>=0.13.0",
     "textual>=8.2.8",
+]
+
+[project.optional-dependencies]
+compressor = [
+    "llmlingua>=0.2.2",
 ]
 
 [project.scripts]
@@ -34,8 +38,27 @@ init_typed = true
 init_forbid_extra = true
 
 [[tool.mypy.overrides]]
-module = ["llmlingua", "llmlingua.*"]
+module = [
+    "llmlingua",
+    "llmlingua.*",
+    "torch",
+    "torch.*",
+    "tqdm",
+    "tqdm.*",
+    "transformers",
+    "transformers.*",
+]
 ignore_missing_imports = true
+
+[tool.uv.sources]
+torch = [
+  { index = "pytorch-cpu", marker = "sys_platform == 'linux'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
 
 [build-system]
 requires = ["uv_build>=0.13.1,<0.14.0"]

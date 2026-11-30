@@ -57,6 +57,10 @@ def main():
     if debug_mode:
         logging.getLogger("httpcore").setLevel(logging.WARNING)
         logging.getLogger("httpx").setLevel(logging.WARNING)
+    else:
+        logging.getLogger("ipsolver.l1_connection_shell.provider").setLevel(
+            logging.ERROR
+        )
 
     if mode == "harness":
         no_ui = (
@@ -114,17 +118,19 @@ def _load_envvars() -> None:
         None
     """
 
-    mode_str = os.getenv("mode", "local").lower()
+    mode_str = (os.getenv("MODE") or os.getenv("mode") or "local").lower()
     if mode_str not in [Mode.LOCAL.value, Mode.CLOUD.value]:
-        mode_str = "local"  # Default to local if invalid mode is provided
-    ollama_url = os.getenv("ollama_url", OLLAMA_LOCAL_URL)
-    if ollama_url == "":
-        ollama_url = OLLAMA_LOCAL_URL
-    sandbox_url = os.getenv("sandbox_url", SANDBOX_LOCAL_URL)
-    if sandbox_url == "":
-        sandbox_url = SANDBOX_LOCAL_URL
-    context_length = os.getenv("context_length", "16384")
-    max_tokens = os.getenv("max_tokens", "8192")
+        mode_str = "local"
+    ollama_url = (
+        os.getenv("OLLAMA_LOCAL_URL") or os.getenv("ollama_url") or OLLAMA_LOCAL_URL
+    )
+    sandbox_url = (
+        os.getenv("SANDBOX_LOCAL_URL") or os.getenv("sandbox_url") or SANDBOX_LOCAL_URL
+    )
+    context_length = (
+        os.getenv("CONTEXT_LENGTH") or os.getenv("context_length") or "16384"
+    )
+    max_tokens = os.getenv("MAX_TOKENS") or os.getenv("max_tokens") or "8192"
 
     os.environ["MODE"] = mode_str
     os.environ["OLLAMA_LOCAL_URL"] = ollama_url

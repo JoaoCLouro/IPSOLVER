@@ -351,10 +351,12 @@ class ContextCompressor:
         context_length: int,
         output_reserve: int,
         summarizer: Summarizer | None = None,
+        enable_llmlingua: bool = False,
     ) -> None:
         self.context_length = context_length
         self.output_reserve = output_reserve
         self._summarizer = summarizer
+        self.enable_llmlingua = enable_llmlingua
         self._compressor: PromptCompressor | None = None
         self._load_failed = False
         self._lock = threading.Lock()
@@ -363,7 +365,18 @@ class ContextCompressor:
     def from_env(cls, summarizer: Summarizer | None = None) -> ContextCompressor:
         context_length = _env_int("CONTEXT_LENGTH", DEFAULT_CONTEXT_LENGTH)
         max_tokens = _env_int("MAX_TOKENS", context_length // 4)
-        return cls(context_length, min(max_tokens, context_length // 4), summarizer)
+        enable_llmlingua = os.getenv("ENABLE_LLMLINGUA", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+            "on",
+        }
+        return cls(
+            context_length,
+            min(max_tokens, context_length // 4),
+            summarizer,
+            enable_llmlingua=enable_llmlingua,
+        )
 
     @property
     def summary_tokens(self) -> int:
@@ -422,6 +435,23 @@ class ContextCompressor:
             fitted = self._summarize_history(
                 fitted, counts, overheads, budget, pin_from
             )
+
+            # Last resort: if a single turn is still over budget, trim SANDBOX
+            # results below _MIN_MESSAGE_TOKENS so Ollama doesn't truncate the prompt.
+            remaining = (
+                sum(self._count(m.content) + self._overhead(m) for m in fitted) - budget
+            )
+            if remaining > 0:
+                for i, msg in enumerate(fitted):
+                    if remaining <= 0:
+                        break
+                    if msg.role is MessageRole.SANDBOX:
+                        cur = self._count(msg.content)
+                        target = max(32, cur - remaining)
+                        if target < cur:
+                            shrunk = self._truncate(msg.content, target)
+                            remaining -= cur - self._count(shrunk)
+                            fitted[i] = msg.with_content(shrunk, compressed=True)
         return fitted
 
     # ---- history summarization
@@ -626,13 +656,26 @@ class ContextCompressor:
         return text[:head] + self._TRUNCATION_MARKER + end
 
     def _load(self) -> PromptCompressor | None:
-        """Lazily loads LLMLingua-2 (thread-safe). Returns None if unavailable."""
-        if self._compressor is not None or self._load_failed:
+        """Lazily loads LLMLingua-2 when ENABLE_LLMLINGUA is truthy. Returns None otherwise."""
+        if (
+            not self.enable_llmlingua
+            or self._compressor is not None
+            or self._load_failed
+        ):
             return self._compressor
         with self._lock:
             if self._compressor is None and not self._load_failed:
                 try:
+                    os.environ.setdefault("TQDM_DISABLE", "1")
+                    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
                     import torch
+                    import tqdm
+                    import transformers
+
+                    tqdm.tqdm.set_lock(threading.RLock())
+                    transformers.utils.logging.disable_progress_bar()
+
                     from llmlingua import PromptCompressor
 
                     self._compressor = PromptCompressor(

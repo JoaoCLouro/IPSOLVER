@@ -388,14 +388,18 @@ class TestShrinkToolResults:
             def compress_prompt(
                 self, context: list[str], target_token: int, **k: Any
             ) -> dict[str, str]:
-                return {"compressed_prompt": context[0] + "more"}
+                if "FIRST" in context[0]:
+                    return {"compressed_prompt": context[0] + "more"}
+                return {"compressed_prompt": context[0][: target_token * 4]}
 
         budget = make()._input_budget([])
         user = msg(R.USER, 400)
-        tool = msg(R.SANDBOX, 4 * (budget + 500), "f")
-        messages = [user, tool]
+        tool1 = msg(R.SANDBOX, 4 * 600, "f", tag="FIRST")
+        tool2 = msg(R.SANDBOX, 4 * budget, "f", tag="SECOND")
+        messages = [user, tool1, tool2]
         out = make(None, Grows()).fit(messages, [])
-        assert out[1] is tool and not out[1].compressed
+        assert out[1] is tool1 and not out[1].compressed
+        assert out[2].compressed
 
     def test_failing_token_count_degrades_to_the_estimate(self) -> None:
         class BadCount(FakeLingua):
@@ -709,7 +713,7 @@ def install_stubs(
     cuda: bool = False,
     ctor: Any = None,
 ) -> dict[str, Any]:
-    """Fake `torch` and `llmlingua` modules; returns the kwargs the constructor saw."""
+    """Fake `torch`, `tqdm`, `transformers`, and `llmlingua` modules."""
     seen: dict[str, Any] = {"count": 0}
 
     class Compressor:
@@ -721,9 +725,21 @@ def install_stubs(
 
     torch = types.ModuleType("torch")
     torch.cuda = types.SimpleNamespace(is_available=lambda: cuda)  # type: ignore[attr-defined]
+
+    tqdm = types.ModuleType("tqdm")
+    tqdm.tqdm = types.SimpleNamespace(set_lock=lambda lock: None)  # type: ignore[attr-defined]
+
+    transformers = types.ModuleType("transformers")
+    transformers.utils = types.SimpleNamespace(  # type: ignore[attr-defined]
+        logging=types.SimpleNamespace(disable_progress_bar=lambda: None)
+    )
+
     llmlingua = types.ModuleType("llmlingua")
     llmlingua.PromptCompressor = Compressor  # type: ignore[attr-defined]
+
     monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "tqdm", tqdm)
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
     monkeypatch.setitem(sys.modules, "llmlingua", llmlingua)
     return seen
 
@@ -734,7 +750,7 @@ class TestLoading:
         self, monkeypatch: pytest.MonkeyPatch, cuda: bool, device: str
     ) -> None:
         seen = install_stubs(monkeypatch, cuda=cuda)
-        c = ContextCompressor(CTX, OUT)
+        c = ContextCompressor(CTX, OUT, enable_llmlingua=True)
         assert c._load() is not None
         assert seen["device_map"] == device
         assert seen["use_llmlingua2"] is True
@@ -744,7 +760,7 @@ class TestLoading:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seen = install_stubs(monkeypatch)
-        c = ContextCompressor(CTX, OUT)
+        c = ContextCompressor(CTX, OUT, enable_llmlingua=True)
         assert seen["count"] == 0
         first = c._load()
         assert c._load() is first and seen["count"] == 1
@@ -753,7 +769,7 @@ class TestLoading:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seen = install_stubs(monkeypatch, ctor=lambda: time.sleep(0.05))
-        c = ContextCompressor(CTX, OUT)
+        c = ContextCompressor(CTX, OUT, enable_llmlingua=True)
         barrier = threading.Barrier(8)
         results: list[object] = []
 
@@ -777,7 +793,7 @@ class TestLoading:
 
         seen = install_stubs(monkeypatch, ctor=explode)
         caplog.set_level(logging.ERROR)
-        c = ContextCompressor(CTX, OUT)
+        c = ContextCompressor(CTX, OUT, enable_llmlingua=True)
         assert c._load() is None and c._load() is None and c._load() is None
         assert seen["count"] == 1 and c._load_failed
         out = c.fit(TestShrinkToolResults.tool_heavy(), [])
@@ -787,8 +803,16 @@ class TestLoading:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setitem(sys.modules, "llmlingua", None)  # import raises ImportError
-        c = ContextCompressor(CTX, OUT)
+        c = ContextCompressor(CTX, OUT, enable_llmlingua=True)
         assert c._load() is None and c._load_failed
+
+    def test_disabled_by_default_skips_loading(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        seen = install_stubs(monkeypatch)
+        c = ContextCompressor(CTX, OUT)
+        assert c._load() is None
+        assert seen["count"] == 0 and not c._load_failed
 
     def test_token_counts_fall_back_to_the_estimate_without_a_model(self) -> None:
         c = make()

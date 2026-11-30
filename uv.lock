@@ -661,7 +661,6 @@ name = "ipsolver"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "llmlingua" },
     { name = "nltk" },
     { name = "numpy" },
     { name = "ollama" },
@@ -669,6 +668,11 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "sumy" },
     { name = "textual" },
+]
+
+[package.optional-dependencies]
+compressor = [
+    { name = "llmlingua" },
 ]
 
 [package.dev-dependencies]
@@ -685,7 +689,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "llmlingua", specifier = ">=0.2.2" },
+    { name = "llmlingua", marker = "extra == 'compressor'", specifier = ">=0.2.2" },
     { name = "nltk", specifier = ">=3.10.4" },
     { name = "numpy", specifier = ">=2.5.4" },
     { name = "ollama", specifier = ">=0.6.3" },
@@ -694,6 +698,7 @@ requires-dist = [
     { name = "sumy", specifier = ">=0.13.0" },
     { name = "textual", specifier = ">=8.2.8" },
 ]
+provides-extras = ["compressor"]
 
 [package.metadata.requires-dev]
 dev = [
