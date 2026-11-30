@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
 FROM python:3.14-slim-trixie AS base
+# .pyc files off (read-only fs), unbuffered output, no interpreter downloads, copy link mode
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_PYTHON_DOWNLOADS=never \
@@ -7,6 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 
 FROM base AS build
+ARG ENABLE_LLMLINGUA=0
 COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /uvx /bin/
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     NLTK_DATA=/opt/venv/share/nltk_data \
@@ -14,24 +16,36 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     HF_HOME=/opt/venv/share/huggingface
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --extra compressor --no-install-project --no-editable
 
-# Cached independently of src/ changes — only runs when pyproject.toml or uv.lock changes
+RUN --mount=type=cache,target=/root/.cache/uv \
+    if [ "$ENABLE_LLMLINGUA" = "1" ]; then \
+        uv sync --frozen --no-dev --extra compressor --no-install-project --no-editable; \
+    else \
+        uv sync --frozen --no-dev --no-install-project --no-editable; \
+    fi
+
+# Pre-download NLTK, tiktoken BPE, and LLMLingua-2 weights only when ENABLE_LLMLINGUA=1
 RUN mkdir -p "$NLTK_DATA" "$TIKTOKEN_CACHE_DIR" "$HF_HOME" \
- && /opt/venv/bin/python -c "\
+ && if [ "$ENABLE_LLMLINGUA" = "1" ]; then \
+        /opt/venv/bin/python -c "\
 import nltk, tiktoken; \
 from llmlingua import PromptCompressor; \
 nltk.download('punkt', download_dir='$NLTK_DATA'); \
 nltk.download('punkt_tab', download_dir='$NLTK_DATA'); \
 tiktoken.encoding_for_model('gpt-3.5-turbo'); \
-PromptCompressor(model_name='microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank', use_llmlingua2=True, device_map='cpu')" \
+PromptCompressor(model_name='microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank', use_llmlingua2=True, device_map='cpu')"; \
+    fi \
  && chmod -R a+rX /opt/venv
 
 COPY src ./src
+# Required by the toml file
 COPY README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --extra compressor --no-editable
+    if [ "$ENABLE_LLMLINGUA" = "1" ]; then \
+        uv sync --frozen --no-dev --extra compressor --no-editable; \
+    else \
+        uv sync --frozen --no-dev --no-editable; \
+    fi
 
 
 FROM base AS app

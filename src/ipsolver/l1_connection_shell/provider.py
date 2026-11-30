@@ -45,6 +45,14 @@ def _env_int(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
+def _env_bool(name: str, default: bool = False) -> bool:
+    """Reads a boolean flag from the environment."""
+    val = os.getenv(name)
+    if val is None:
+        return default
+    return val.strip().lower() in {"1", "true", "yes", "on"}
+
+
 # How long Ollama keeps the model loaded after a request: -1 means until it is
 # explicitly unloaded (a bare number is seconds, so 1 would unload after one second).
 KEEP_ALIVE = -1
@@ -365,12 +373,7 @@ class ContextCompressor:
     def from_env(cls, summarizer: Summarizer | None = None) -> ContextCompressor:
         context_length = _env_int("CONTEXT_LENGTH", DEFAULT_CONTEXT_LENGTH)
         max_tokens = _env_int("MAX_TOKENS", context_length // 4)
-        enable_llmlingua = os.getenv("ENABLE_LLMLINGUA", "").strip().lower() in {
-            "1",
-            "true",
-            "yes",
-            "on",
-        }
+        enable_llmlingua = _env_bool("ENABLE_LLMLINGUA", False)
         return cls(
             context_length,
             min(max_tokens, context_length // 4),
