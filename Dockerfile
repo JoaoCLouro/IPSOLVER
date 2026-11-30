@@ -26,12 +26,14 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # Pre-download NLTK, tiktoken BPE, and LLMLingua-2 weights only when ENABLE_LLMLINGUA=1
 RUN mkdir -p "$NLTK_DATA" "$TIKTOKEN_CACHE_DIR" "$HF_HOME" \
+ && /opt/venv/bin/python -c "\
+import nltk; \
+nltk.download('punkt', download_dir='$NLTK_DATA'); \
+nltk.download('punkt_tab', download_dir='$NLTK_DATA')" \
  && if [ "$ENABLE_LLMLINGUA" = "1" ]; then \
         /opt/venv/bin/python -c "\
-import nltk, tiktoken; \
+import tiktoken; \
 from llmlingua import PromptCompressor; \
-nltk.download('punkt', download_dir='$NLTK_DATA'); \
-nltk.download('punkt_tab', download_dir='$NLTK_DATA'); \
 tiktoken.encoding_for_model('gpt-3.5-turbo'); \
 PromptCompressor(model_name='microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank', use_llmlingua2=True, device_map='cpu')"; \
     fi \
