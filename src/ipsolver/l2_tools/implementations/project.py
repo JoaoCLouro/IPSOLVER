@@ -35,7 +35,7 @@ def _project_language(language: str) -> ProjectLanguage:
         ) from None
 
 
-def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str]:
+def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str | bytes]:
     if not re.fullmatch(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*", name):
         raise ValueError(
             "Use a project name starting with a lowercase letter, with lowercase "
@@ -50,7 +50,7 @@ def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str]:
         )
 
     directory = _TEMPLATES / language
-    files = {}
+    files: dict[str, str | bytes] = {}
     for template in sorted(directory.rglob("*")):
         relative = template.relative_to(directory)
         # Installing the harness can leave bytecode alongside the Python starter.
@@ -58,13 +58,17 @@ def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str]:
             continue
         if template.is_file(follow_symlinks=False):
             destination = relative.as_posix().replace("__module__", module)
-            files[destination] = template.read_text(encoding="utf-8").replace(
-                "__PROJECT_NAME__", name
-            )
+            raw = template.read_bytes()
+            try:
+                files[destination] = raw.decode("utf-8").replace(
+                    "__PROJECT_NAME__", name
+                )
+            except UnicodeDecodeError:
+                files[destination] = raw
     return files
 
 
-def _create_missing(root: Path, files: dict[str, str]) -> str:
+def _create_missing(root: Path, files: dict[str, str | bytes]) -> str:
     # Validate the whole layout before creating any files. A link in an existing
     # source or workflow directory must not redirect a write elsewhere.
     for relative in files:
@@ -84,13 +88,15 @@ def _create_missing(root: Path, files: dict[str, str]) -> str:
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
             # Exclusive creation preserves existing files even if two setup calls overlap.
-            handle = target.open("x", encoding="utf-8", newline="\n")
+            if isinstance(content, bytes):
+                with target.open("xb") as bin_handle:
+                    bin_handle.write(content)
+            else:
+                with target.open("x", encoding="utf-8", newline="\n") as text_handle:
+                    text_handle.write(content)
         except FileExistsError:
             kept.append(relative)
             continue
-        try:
-            with handle:
-                handle.write(content)
         except OSError:
             target.unlink(missing_ok=True)
             raise
@@ -135,7 +141,7 @@ def setup_project(
     if component not in ("all", "template", "pre-commit", "ci"):
         raise ValueError("Choose a component: all, template, pre-commit, or ci.")
     root = _resolve_safe_path(path)
-    files: dict[str, str] = {}
+    files: dict[str, str | bytes] = {}
     if component != "pre-commit":
         project_language = _project_language(language)
 

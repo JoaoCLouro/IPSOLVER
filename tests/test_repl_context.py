@@ -20,7 +20,10 @@ def test_repl_sends_input_once_with_saved_context(tmp_path, monkeypatch):
     monkeypatch.setattr(repl, "save_buffer", saver)
     inputs = iter(["Call git_status", "exit"])
     monkeypatch.setattr("builtins.input", lambda _: next(inputs))
+
     provider = Mock()
+    provider.fit_context.side_effect = lambda messages, *args, **kwargs: messages
+
     sandbox = Mock()
     registry = ToolRegistry()
 
