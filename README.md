@@ -91,8 +91,8 @@ Available args for the this files execution are the following:
 * `./runner.sh`: Default value. Builds all containers and starts the interactive Textual TUI (`IPSolver`).
 * `./runner.sh --no-ui` (or `--debug`): Runs the project in classic terminal REPL debug mode.
 * `./runner.sh run`: Default value (run is not required if this mode in intended). Builds all the containers and runs the harness loops.
-* `./runner.sh run [MODE]`: Builds and opens a session with a specific mode (e.g., `local`, `ollama`, `cloud`, `openrouter`), with optional flags like `--no-ui`.
-* `./runner.sh log`: Outputs a report on the containers usage (similar to docker logs)
+* `./runner.sh run [MODE]`: Builds and opens a session with a specific mode (e.g., `local`, `cloud`), with optional flags like `--no-ui`.
+* `./runner.sh logs`: Outputs a report on the containers usage (similar to docker logs)
 * `./runner.sh down`: Stops the containers keeping their volumes and the models pulled to Ollama (if the case)
 * `./runner.sh build`: Simply build all containers without serving the application
 * `./runner.sh export`: Exports the sandbox workspace and pushes its git repo to remote
@@ -105,7 +105,7 @@ While in the loop you can prompt the Interface to get an answer back, you can al
 
 ### Harness Mediated Workspace Export & Push
 
-To export the current state of the isolated sandbox workspace and push it directly to a remote repository via the harness, you can use the `copy-workspace-push.py` script.
+To export the current state of the isolated sandbox workspace and push it directly to a remote repository via the harness, you can use the `push-workspace.py` script. You can also use the `./runner.sh export`command.
 
 Make sure your `.env` file (or environment variables) has `GIT_REMOTE_URL` set (and optionally `GIT_PASSWORD` if authenticating via HTTPS token), then run:
 
@@ -128,13 +128,49 @@ An `.env` file can be set to override some configurations in the background:
 * You can also define the max `context` allowed defining your own `CONTEXT_LENGTH` as well as `token usage` per request with `MAX_TOKENS`.
 * To define the models you want to use with ollama you can set a `OLLAMA_MODEL` var if the model exists it will be downloaded and used
 
-For `git` actions you can also set your a `GIT_AUTHOR_NAME` to be used as the local git user and a `GIT_AUTHOR_EMAIL` for the local git email as well as a `GIT_PASSWORD` matching your credentials or access token.  Make sure this is loaded in an env file so your access token doesn't get leaked
+For `git` actions you can also set your a `GIT_AUTHOR_NAME` to be used as the local git user and a `GIT_AUTHOR_EMAIL` for the local git email as well as a `GIT_PASSWORD` matching your credentials or access token.  Make sure this is loaded in an env file so your access token doesn't get leaked.
+
+* `MODE` selects the LLM backend: `local` (Ollama, default) or `cloud` (OpenRouter). This is at the moment particularly important to the UI as it queries directly according to the selected mode. The helper *runner.sh* script bypasses this currently / defaults to local.
+
+* For `cloud` mode to work please set `OPENROUTER_API_KEY` and optionally `OPENROUTER_MODEL` (an OpenRouter model slug such as `deepseek/deepseek-v4-flash`). The model must support
+tool calling, and free (`:free`) slugs may be retired without notice.
+
+**Example .ENV :**
+
+```bash
+OLLAMA_MODEL=qwen3:1.7b
+MAX_TOKENS=16384
+CONTEXT_LENGTH=16384
+MAX_RAM=10
+MODE=cloud
+
+OPENROUTER_API_KEY=
+OPENROUTER_MODEL= # free slug check https://openrouter.ai/collections/free-models
+OPENROUTER_URL=https://openrouter.ai/api/v1
+GIT_AUTHOR_NAME=IPSolver_Harness
+GIT_AUTHOR_EMAIL=
+GIT_COMMITTER_NAME=IPSolver_Harness
+GIT_COMMITTER_EMAIL=
+GIT_PASSWORD= # an old github token works best
+GIT_REMOTE_URL=
+
+OLLAMA_LOCAL_URL=http://ollama:11434
+SANDBOX_LOCAL_URL=http://sandbox:8080
+OLLAMA_HOST=http://ollama:11434
+
+OLLAMA_KEEP_ALIVE=1
+OLLAMA_NUM_PARALLEL=1
+OLLAMA_MAX_LOADED_MODELS=1
+```
+
 
 ---
 
 ## Architectural Decisions & Project Structure
 
 - The project currently uses a "mixed approach" regarding the usage of pydantic as a library, opting to use it for strict schemas and  environment variables validation. Critical architectural parts of the layers are kept dependency-free, directly answering to the assignment.
+
+- OpenRouter is used as an optional cloud provider. In `cloud` mode the LLM is hosted in this external service, so there is no model container. Isolation is however still preserved in the sandbox, which contains all tool execution, and in the harness, the orchestrator of this entire process. As in local mode, the Sandbox workspace only leaves the container when the user explicitly exports it. **As such, some trade offs to this mode would be model availability, needing networks access and an API key.**
 
 ### Existing containers
 
@@ -150,7 +186,8 @@ The following sections explain each container a bit deeper.
 
 Application container running the core services.
 Communicates with the [Sandbox](#sandbox) on port 8080.
-Communicates with the [Ollama](#ollama) on port 11434.
+In local mode, communicates with the [Ollama](#ollama) on port 11434.
+In cloud mode, it calls OpenRouter's `/chat/completions` endpoint over HTTPS (out of the container).
 
 Handles the prompts by the user, forwarding them formatted to the LLM interface in use.
 Receives the following response by the LLM and decides what to do:
@@ -172,6 +209,24 @@ Ollama API Docs:
 * [ollama's python lib](https://github.com/ollama/ollama-python)
 * [ollama's GitHub page](https://github.com/ollama/ollama)
 * [ollama's tool calling rules](https://docs.ollama.com/capabilities/tool-calling)
+
+#### Cloud Mode
+
+A cloud mode can also be used through [OpenRouter](https://openrouter.ai/). Please set your **MODE** ENV var to **cloud**! You can try this mode with the helper script:
+
+```bash
+./runner.sh run cloud
+```
+
+More information can be found at the [ENV VARs](#env-vars) section.
+
+OpenRouter API Docs:
+
+* [OpenRouter's API](https://openrouter.ai/docs/api_reference/overview)
+* [OpenRouter's tool calling rules](https://openrouter.ai/docs/guides/features/tool-calling)
+* [OpenRouter's free AI models list](https://openrouter.ai/collections/free-models)
+
+Usage of free models can be deactivated at any time! Be mindful of this as well as rate limiting. **The selected model can be changed in the ENV vars.**"
 
 ---
 
@@ -214,6 +269,12 @@ Messages between the Harness and the Ollama local server are standardized under 
 #### Ollama -> Harness
 
 Messages between the Ollama local server and the Harness assume the standard [ChatResponse](https://github.com/ollama/ollama-python) structure and are then wrapped around a `query` method under the `Provider` class on the `provider.py` file for simpler handling of messaging/querying the LLM interface of choice.
+
+#### Harness <-> OpenRouter
+
+OpenRouter uses the OpenAI-style chat completions format. Compared to Ollama, tool calls carry an `id`,
+`arguments` is a JSON string, and tool results are sent as `role: "tool"` messages with a `tool_call_id`.
+The `Provider` converts to and from this format (`ToolCall.id` holds the call id).
 
 ### Harness -> Sandbox
 
