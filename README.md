@@ -130,6 +130,8 @@ An `.env` file can be set to override some configurations in the background:
 
 For `git` actions you can also set your a `GIT_AUTHOR_NAME` to be used as the local git user and a `GIT_AUTHOR_EMAIL` for the local git email as well as a `GIT_PASSWORD` matching your credentials or access token.  Make sure this is loaded in an env file so your access token doesn't get leaked
 
+`LLMLingua` has also been introduced as an optional dependency. To enable this feature you just have to set a variable `ENABLE_LLMLINGUA` to `1`. Be mindful that enabling this feature might require a more powerful machine as it uses small modules to reduce prompt size and will also increase build sizes
+
 ---
 
 ## Architectural Decisions & Project Structure
