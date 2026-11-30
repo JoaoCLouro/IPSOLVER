@@ -127,7 +127,7 @@ def _run_harness() -> None:
         pmodel = os.getenv("OLLAMA_MODEL", "qwen3:4b")
     elif os.getenv("MODE", "local").lower() == "cloud":
         ptype = ProviderType.OPENROUTER
-        pmodel = os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini")
+        pmodel = os.getenv("OPENROUTER_MODEL", "baidu/ernie-5.5-flash-preview:free")
     else:  # .env is badly configured => default is ollama
         ptype = ProviderType.OLLAMA
         pmodel = os.getenv("OLLAMA_MODEL", "qwen3:4b")

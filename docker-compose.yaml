@@ -64,7 +64,7 @@ services:
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3:1.7b}
       - MODE=${MODE:-local}
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
-      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-deepseek/deepseek-v4-flash:free}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-baidu/ernie-5.5-flash-preview:free}
       - MAX_TOKENS=${MAX_TOKENS:-16384}
       - CONTEXT_LENGTH=${CONTEXT_LENGTH:-16384}
     depends_on:
