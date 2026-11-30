@@ -4,6 +4,8 @@ import socket
 from datetime import datetime
 from urllib.parse import urlparse
 
+import httpx
+
 logger = logging.getLogger(__name__)
 
 from rich.markup import escape
@@ -13,7 +15,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.theme import Theme
 from textual.widgets import Button, Footer, Input, RichLog, Static
 
-from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
+from ipsolver.defaults import OLLAMA_LOCAL_URL, OPENROUTER_URL, SANDBOX_LOCAL_URL
 from ipsolver.l1_connection_shell.provider import Provider, QueryError, SandBox
 from ipsolver.l2_tools.implementations import registry
 from ipsolver.l3_loops.agentloop import AgentLoop
@@ -247,9 +249,18 @@ class IPSolver(App):
 
     @work(thread=True)
     def check_connections(self) -> None:
-        ollama_ok = self._ping_port(*OLLAMA_HOST)
+        cloud = os.getenv("MODE", "local").lower() == "cloud"
+        llm_ok = self._ping_openrouter() if cloud else self._ping_port(*OLLAMA_HOST)
         sandbox_ok = self._ping_port(*SANDBOX_HOST)
-        self.app.call_from_thread(self._render_health, ollama_ok, sandbox_ok)
+        self.app.call_from_thread(self._render_health, llm_ok, sandbox_ok)
+
+    @staticmethod
+    def _ping_openrouter(timeout: float = 2.0) -> bool:
+        url = f"{OPENROUTER_URL.rstrip('/')}/chat/completions"
+        try:
+            return httpx.get(url, timeout=timeout).status_code < 500
+        except httpx.HTTPError:
+            return False
 
     @staticmethod
     def _ping_port(host: str, port: int, timeout: float = 0.5) -> bool:
@@ -259,15 +270,18 @@ class IPSolver(App):
         except OSError:
             return False
 
-    def _render_health(self, ollama_ok: bool, sandbox_ok: bool) -> None:
+    def _render_health(self, llm_ok: bool, sandbox_ok: bool) -> None:
         v = self.get_css_variables()
 
         def dot(ok: bool) -> str:
             color = v["success"] if ok else v["error"]
             return f"[bold {color}]●[/bold {color}]"
 
+        label = (
+            "OpenRouter" if os.getenv("MODE", "local").lower() == "cloud" else "Ollama"
+        )
         self.query_one("#header_health", Static).update(
-            f"[{v['text-muted']}]Health[/]  {dot(ollama_ok)} Ollama  {dot(sandbox_ok)} Sandbox"
+            f"[{v['text-muted']}]Health[/]  {dot(llm_ok)} {label}  {dot(sandbox_ok)} Sandbox"
         )
 
     async def action_toggle_history(self) -> None:
