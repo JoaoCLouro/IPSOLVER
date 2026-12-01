@@ -1,10 +1,11 @@
+import errno
 import json
 import os
 import tomllib
 import xml.etree.ElementTree as ET
 from http import HTTPStatus
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 import yaml
@@ -243,8 +244,8 @@ def test_failed_write_is_cleaned_up_so_setup_can_retry(workspace, monkeypatch):
 
     def open_with_write_failure(path, mode="r", *args, **kwargs):
         handle = original_open(path, mode, *args, **kwargs)
-        if path == config and mode == "x":
-            handle.write("partial")
+        if path == config and mode in {"x", "xb"}:
+            handle.write(b"partial")
             handle.write = Mock(side_effect=OSError("disk full"))
         return handle
 
@@ -293,3 +294,62 @@ def test_write_project_test_rejects_paths_in_test_name(workspace):
     )
     assert status == HTTPStatus.UNPROCESSABLE_ENTITY
     assert not list(workspace.iterdir())
+
+
+def test_open_oserror_does_not_delete_existing_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An OSError during Path.open (e.g. EMFILE) must not unlink an existing file."""
+    monkeypatch.chdir(tmp_path)
+    existing_file = (
+        tmp_path / "pyproject.toml"
+    )  # Use a file created by setup_project("python")
+    original_content = "[project]\nname = 'keep-me'\n"
+    existing_file.write_text(original_content, encoding="utf-8")
+
+    real_open = Path.open
+
+    def fail_on_target_open(self: Path, *args, **kwargs):
+        if self.resolve() == existing_file.resolve():
+            raise OSError(errno.EMFILE, "Too many open files", str(self))
+        return real_open(self, *args, **kwargs)
+
+    with (
+        patch.object(Path, "open", fail_on_target_open),
+        pytest.raises(OSError),
+    ):
+        setup_project("python")  # Pass any workspace arg if your signature takes one
+
+    assert existing_file.exists()
+    assert existing_file.read_text(encoding="utf-8") == original_content
+
+
+def test_write_oserror_unlinks_newly_created_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An OSError during write() after exclusive open succeeds must clean up the file."""
+    monkeypatch.chdir(tmp_path)
+    target_file = (
+        tmp_path / "pyproject.toml"
+    )  # Use a file created by setup_project("python")
+    real_open = Path.open
+
+    def fail_on_write(self: Path, *args, **kwargs):
+        if self.resolve() == target_file.resolve():
+            # Create the empty file first to mirror real open("x") behavior before write() fails
+            target_file.touch()
+            mock_handle = MagicMock()
+            mock_handle.__enter__.return_value = mock_handle
+            mock_handle.write.side_effect = OSError(
+                errno.ENOSPC, "No space left on device"
+            )
+            return mock_handle
+        return real_open(self, *args, **kwargs)
+
+    with (
+        patch.object(Path, "open", fail_on_write),
+        pytest.raises(OSError),
+    ):
+        setup_project("python")
+
+    assert not target_file.exists()
