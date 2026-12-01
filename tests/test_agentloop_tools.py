@@ -61,6 +61,7 @@ def test_agent_loop_can_complete_commit_and_verification_before_answering():
     from ipsolver.l2_tools.implementations import registry
 
     provider = Mock()
+    provider.fit_context.side_effect = lambda messages, *args, **kwargs: messages
     sandbox = Mock()
     provider.query.side_effect = [
         QueryResult(

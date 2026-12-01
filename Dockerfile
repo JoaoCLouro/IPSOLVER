@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 FROM python:3.14-slim-trixie AS base
 # .pyc files off (read-only fs), unbuffered output, no interpreter downloads, copy link mode
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -7,21 +8,62 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 
 FROM base AS build
+ARG ENABLE_LLMLINGUA=0
 COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /uvx /bin/
-ENV UV_PROJECT_ENVIRONMENT=/opt/venv
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    NLTK_DATA=/opt/venv/share/nltk_data \
+    TIKTOKEN_CACHE_DIR=/opt/venv/share/tiktoken \
+    HF_HOME=/opt/venv/share/huggingface
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project --no-editable
+
+RUN --mount=type=cache,target=/root/.cache/uv \
+    if [ "$ENABLE_LLMLINGUA" = "1" ]; then \
+        uv sync --frozen --no-dev --extra compressor --no-install-project --no-editable; \
+    else \
+        uv sync --frozen --no-dev --no-install-project --no-editable; \
+    fi
+
+# Pre-download NLTK, tiktoken BPE, and LLMLingua-2 weights only when ENABLE_LLMLINGUA=1
+RUN mkdir -p "$NLTK_DATA" "$TIKTOKEN_CACHE_DIR" "$HF_HOME" \
+ && /opt/venv/bin/python -c "\
+import nltk; \
+nltk.download('punkt', download_dir='$NLTK_DATA'); \
+nltk.download('punkt_tab', download_dir='$NLTK_DATA')" \
+ && if [ "$ENABLE_LLMLINGUA" = "1" ]; then \
+        /opt/venv/bin/python -c "\
+import tiktoken; \
+from llmlingua import PromptCompressor; \
+tiktoken.encoding_for_model('gpt-3.5-turbo'); \
+PromptCompressor(model_name='microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank', use_llmlingua2=True, device_map='cpu')"; \
+    fi \
+ && chmod -R a+rX /opt/venv
+
 COPY src ./src
 # Required by the toml file
 COPY README.md ./
-RUN uv sync --frozen --no-dev --no-editable
-# Download NLTK tokenizer data directly inside /opt/venv/share/nltk_data
-RUN /opt/venv/bin/python -c "import nltk; nltk.download('punkt', download_dir='/opt/venv/share/nltk_data'); nltk.download('punkt_tab', download_dir='/opt/venv/share/nltk_data')"
+RUN --mount=type=cache,target=/root/.cache/uv \
+    if [ "$ENABLE_LLMLINGUA" = "1" ]; then \
+        uv sync --frozen --no-dev --extra compressor --no-editable; \
+    else \
+        uv sync --frozen --no-dev --no-editable; \
+    fi
+
 
 FROM base AS app
 # Non-login user with a fixed id (1000 is often taken in Ubuntu-style images)
-RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin harness && mkdir -p /data && chown harness:harness /data
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin harness \
+ && mkdir -p /data \
+ && chown harness:harness /data
+
+ENV NLTK_DATA=/opt/venv/share/nltk_data \
+    TIKTOKEN_CACHE_DIR=/opt/venv/share/tiktoken \
+    HF_HOME=/opt/venv/share/huggingface \
+    HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1 \
+    TQDM_DISABLE=1 \
+    HF_HUB_DISABLE_PROGRESS_BARS=1
+
 COPY --from=build /opt/venv /opt/venv
 USER harness
 WORKDIR /data
@@ -51,9 +93,6 @@ RUN mkdir -p /opt/pyright-cache \
  && /opt/venv/bin/pyright /tmp/warmup.py \
  && rm /tmp/warmup.py \
  && echo "pyright cache contents:" && ls -A /opt/pyright-cache \
- && chmod -R a+rX /opt/venv /opt/pyright-cache
- RUN echo 'x: int = 1' > /tmp/warmup.py \
- && /opt/venv/bin/pyright /tmp/warmup.py && rm /tmp/warmup.py \
  && chmod -R a+rX /opt/venv /opt/pyright-cache
 
 ENV PATH="/opt/venv/bin:${PATH}" \

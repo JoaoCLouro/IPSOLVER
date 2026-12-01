@@ -164,6 +164,8 @@ OLLAMA_MAX_LOADED_MODELS=1
 ```
 
 
+`LLMLingua` has also been introduced as an optional dependency. To enable this feature you just have to set a variable `ENABLE_LLMLINGUA` to `1`. Be mindful that enabling this feature might require a more powerful machine as it uses small modules to reduce prompt size and will also increase build sizes
+
 ---
 
 ## Architectural Decisions & Project Structure
@@ -365,6 +367,52 @@ Run the memory tests:
 ```bash
 uv run pytest tests/test_conversation_memory.py tests/test_memory.py tests/test_memory_models.py -v
 ```
+
+### Creating projects and writing tests
+
+Ask the harness to create a project, then ask it to test a specific behaviour. For example, send these two prompts in the same session:
+
+1. `Create a JavaScript project named cart-demo in the cart-demo folder.`
+2. `Read cart-demo/src/index.js and write a test named greeting that checks the exact string returned by greet().`
+
+The first request maps to `setup_project(language="javascript", name="cart-demo", path="cart-demo")`. It creates `cart-demo/package.json` and `cart-demo/src/index.js`. For the second request, the model reads the implementation, writes the imports and assertion, and passes the complete source to `write_project_test`. The tool places it at `cart-demo/test/greeting.test.js`. With Node and npm available, run `npm test` from `cart-demo/` to verify the assertion.
+
+#### Setting up a project
+
+`setup_project(language, name="app", path=".", component="all")` writes files into the sandbox. **`name` sets the package or artifact name. `path` sets the project root.** Omitting `path` uses the workspace itself. The tool creates the source and test directories beneath that root. For a starter name, use lowercase letters and digits, starting with a letter, with optional hyphens or underscores between groups.
+
+| `component` | Files created | When to use it |
+|---|---|---|
+| `all` (default) | Language starter, pre-commit configuration and GitHub Actions workflow | Start a repository with local and CI checks |
+| `template` | Manifest, starter source, test directory and language-specific `.gitignore` | Create the layout independently of CI |
+| `pre-commit` | `.pre-commit-config.yaml` | Add common checks to an existing repository. This mode accepts an omitted language |
+| `ci` | `.github/workflows/ci.yml` and the pre-commit configuration it uses | Add automation to a project that already has its own source |
+
+The contents come from version-controlled files packaged with IPSolver. Each language folder mirrors the output tree and uses ordinary filenames such as `pom.xml`. The tool substitutes `__PROJECT_NAME__` in the file contents. For Python it also replaces the `__module__` directory with an importable name, so distribution `cart-demo` gets package `src/cart_demo/`. This makes the scaffold reproducible offline and lets a maintainer change a dependency or starter file directly. Dotfiles and extensionless files are included, so even an empty test directory survives a Git checkout through its `.gitkeep`. [Starter templates](src/ipsolver/l2_tools/implementations/project_templates)
+
+#### Why these three languages?
+
+Java, Python and JavaScript exercise three different build and test conventions. Supporting one working stack per language gives the harness a concrete layout and discovery command to verify for each. Furthermore, these 3 languages are some of (if not) the ones that have the largest amount of training data for LLMs, therefore it is more likely to get all of its contents right. The table shows what happens when the model asks for a test named `shopping_cart`.
+
+| Starter | Why this stack | Generated test path | Run from the generated project root |
+|---|---|---|---|
+| Java 21, Maven | Maven defines separate source and test trees. The starter POM supplies JUnit Jupiter for assertions and Surefire for test discovery during the build. | `src/test/java/com/example/ShoppingCartTest.java` | `mvn verify` |
+| Python 3.12+, setuptools | Python is the harness's own language. A `pyproject.toml` and `src/` layout exercise package installation, while the standard-library `unittest` runner discovers tests by filename. | `tests/test_shopping_cart.py` | `python -m pip install .`, then `python -m unittest discover -s tests` |
+| JavaScript, Node.js and npm | ES modules and `package.json` cover the Node package model. The starter's `npm test` script uses the built-in `node:test` runner, keeping the starter free of test dependencies. | `test/shopping_cart.test.js` | `npm test` (CI uses Node 22) |
+
+#### Writing and running a test
+
+`write_project_test(language, name, content, path=".")` takes a test subject such as `shopping_cart` and the **complete, nonblank test source**. Start the subject with a letter and use letters, digits or underscores between groups. The tool derives the directory, extension and discovery name shown above. For Java, the model should declare `package com.example;` and use the corresponding class name, here `ShoppingCartTest`. Both tools accept `js`, `node`, `node.js`, `nodejs` and `npm` as aliases for `javascript`.
+
+The assertion depends on the behaviour being tested, so the model supplies that part. Encoding discovery rules in the tool prevents a plausible test from being silently skipped because the model chose the wrong filename. Both tools register under `ToolType.PROJECT` using the existing registry decorator, so the harness can offer them together for project and test requests. Both check workspace boundaries, create missing parents and report which files they created or kept. An existing POM or test keeps its contents on a retry. Intentional edits can use the file tools. [Tool implementations](src/ipsolver/l2_tools/implementations/project.py)
+
+Writing a test and running it are separate operations. A successful write confirms the file location. The runner determines whether the test is discovered and passes. Generation requires only the harness. Execution requires the corresponding toolchain and dependencies in the environment running the command. For an older Java project, check its POM for JUnit and Surefire because setup preserves existing manifests.
+
+#### Checks in generated repositories
+
+The shared pre-commit configuration trims trailing whitespace, fixes final newlines, validates YAML and checks for private keys, merge-conflict markers and large files. Sharing this configuration across languages gives local contributors and CI the same baseline. In a local Git checkout with pre-commit installed, run `pre-commit install` once to enable the commit hook, or `pre-commit run --all-files` for an explicit check. IPSolver's sandbox Git tools bypass local hooks.
+
+Set `path` to the intended Git repository root so GitHub discovers `.github/workflows/ci.yml`. The generated workflow runs pre-commit on all tracked files on pushes and pull requests, then runs the language-specific build or test steps. A shared workflow keeps the checks consistent while allowing Maven, Python and npm to use their own commands. [Workflow template](src/ipsolver/l2_tools/implementations/project_templates/ci.yml) · [Language-specific steps](src/ipsolver/l2_tools/implementations/project_templates/ci)
 
 ---
 

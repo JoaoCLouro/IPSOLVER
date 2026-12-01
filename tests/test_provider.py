@@ -31,6 +31,35 @@ from ipsolver.l1_connection_shell.provider import (
 # =========================
 
 
+class FakeCompressor:
+    """Stands in for llmlingua.PromptCompressor without loading ML weights."""
+
+    def __init__(self, compressed_output: str = "compressed prompt") -> None:
+        self.compressed_output = compressed_output
+        self.compress_calls: list[dict[str, Any]] = []
+
+    def get_token_length(self, text: str) -> int:
+        # Deterministic approximation: 1 token per whitespace-separated word
+        return len(text.split())
+
+    def compress_prompt(
+        self,
+        context: list[str],
+        instruction: str = "",
+        target_token: int = 200,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        self.compress_calls.append(
+            {
+                "context": context,
+                "instruction": instruction,
+                "target_token": target_token,
+                **kwargs,
+            }
+        )
+        return {"compressed_prompt": self.compressed_output}
+
+
 class FakeClient:
     """Stands in for ollama.Client: records every chat() call, then replies or raises."""
 
@@ -83,12 +112,20 @@ ProviderFactory = Callable[[Any], Provider]
 
 
 @pytest.fixture
-def make_provider() -> ProviderFactory:
+def fake_compressor() -> FakeCompressor:
+    return FakeCompressor()
+
+
+@pytest.fixture
+def make_provider(fake_compressor: FakeCompressor) -> ProviderFactory:
     def build(client: Any) -> Provider:
         provider = Provider(
             ProviderType.OLLAMA, dry_run=True
         )  # dry_run: no docker calls
         provider._client = client  # type: ignore[assignment]
+        provider.__dict__["compressor"] = (
+            fake_compressor  # works for both attribute and @cached_property
+        )
         return provider
 
     return build
@@ -99,7 +136,10 @@ def ask(
     messages: list[Message] | None = None,
     tools: list[dict[str, object]] | None = None,
 ) -> QueryResult:
-    return provider.query(messages or [Message(MessageRole.USER, "hi")], tools or [])
+    return provider.query(
+        messages if messages is not None else [Message(MessageRole.USER, "hi")],
+        tools or [],
+    )
 
 
 def sent(client: FakeClient) -> dict[str, Any]:
@@ -248,6 +288,41 @@ def test_one_query_makes_exactly_one_request_even_when_tools_are_requested(
     ask(make_provider(client))
 
     assert len(client.calls) == 1
+
+
+# =========================
+# Prompt synthesis / compression
+# =========================
+
+
+def test_short_prompt_is_not_compressed(
+    make_provider: ProviderFactory,
+    fake_compressor: FakeCompressor,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("MAX_TOKENS", "10")
+    monkeypatch.setenv("CONTEXT_LENGTH", "10")
+    client = FakeClient(reply("ok"))
+
+    ask(make_provider(client), [Message(MessageRole.USER, "five words in this prompt")])
+
+    assert fake_compressor.compress_calls == []
+    assert sent(client)["messages"][-1]["content"] == "five words in this prompt"
+
+
+def test_invalid_token_env_vars_fall_back_to_default_limit(
+    make_provider: ProviderFactory,
+    fake_compressor: FakeCompressor,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("MAX_TOKENS", "not_an_int")
+    monkeypatch.setenv("CONTEXT_LENGTH", "invalid")
+    client = FakeClient(reply("ok"))
+
+    ask(make_provider(client), [Message(MessageRole.USER, "short prompt")])
+
+    assert fake_compressor.compress_calls == []
+    assert sent(client)["messages"][-1]["content"] == "short prompt"
 
 
 # =========================
@@ -420,6 +495,7 @@ def test_a_server_that_drops_the_connection_becomes_a_503(
 def real_client_provider(port: int, timeout: float) -> Provider:
     provider = Provider(ProviderType.OLLAMA, dry_run=True)
     provider._client = Client(host=f"http://127.0.0.1:{port}", timeout=timeout)
+    provider.__dict__["compressor"] = FakeCompressor()
     return provider
 
 

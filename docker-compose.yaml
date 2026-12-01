@@ -47,14 +47,15 @@ services:
       - llm
 
   app:
-    container_name: app
+    container_name: ipsolver-app
     build:
       context: .
       target: app
+      args:
+        ENABLE_LLMLINGUA: ${ENABLE_LLMLINGUA:-0}
     profiles: ["app"]
     init: true
-    mem_limit: 1g
-    # Process threads container limiter (increase if too little)
+    mem_limit: ${APP_MEM_LIMIT:-2.5g}
     pids_limit: 200
     stdin_open: true
     tty: true
@@ -67,6 +68,13 @@ services:
       - OPENROUTER_MODEL=${OPENROUTER_MODEL:-baidu/ernie-5.5-flash-preview:free}
       - MAX_TOKENS=${MAX_TOKENS:-16384}
       - CONTEXT_LENGTH=${CONTEXT_LENGTH:-16384}
+      - MAX_TOKENS=${MAX_TOKENS:-2048}
+      - ENABLE_LLMLINGUA=${ENABLE_LLMLINGUA:-0}
+      - GIT_AUTHOR_NAME=${GIT_AUTHOR_NAME:-sandbox_agent}
+      - GIT_AUTHOR_EMAIL=${GIT_AUTHOR_EMAIL:-sandbox@localhost}
+      - GIT_COMMITTER_NAME=${GIT_COMMITTER_NAME:-sandbox_agent}
+      - GIT_COMMITTER_EMAIL=${GIT_COMMITTER_EMAIL:-sandbox@localhost}
+      - GIT_PASSWORD=${GIT_PASSWORD:-}
     depends_on:
       ollama:
         condition: service_healthy
