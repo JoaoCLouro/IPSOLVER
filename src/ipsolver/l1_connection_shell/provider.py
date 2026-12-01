@@ -17,7 +17,13 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 import httpx
 from ollama import ChatResponse, Client, ResponseError
 
-from ipsolver.defaults import OLLAMA_LOCAL_URL, OPENROUTER_URL, SANDBOX_LOCAL_URL
+from ipsolver.defaults import (
+    OLLAMA_LOCAL_URL,
+    OPENROUTER_URL,
+    SANDBOX_LOCAL_URL,
+    get_free_openrouter_models,
+    validate_openrouter_model,
+)
 
 if TYPE_CHECKING:
     from llmlingua import PromptCompressor
@@ -789,6 +795,19 @@ class Provider:
                 if not key:
                     raise QueryError(
                         HTTPStatus.UNAUTHORIZED.value, "OPENROUTER_API_KEY is not set."
+                    )
+                if not validate_openrouter_model(model, api_key=key):
+                    free_models = get_free_openrouter_models(api_key=key)[
+                        :10
+                    ]  # limited to the first 10 models as a suggestion!
+                    hint = (
+                        f" Available free tool models: {', '.join(free_models)}."
+                        if free_models
+                        else ""
+                    )
+                    raise QueryError(
+                        HTTPStatus.NOT_FOUND.value,
+                        f"OpenRouter model '{model}' is unavailable or does not support tools.{hint}",
                     )
                 self._client = httpx.Client(
                     base_url=OPENROUTER_URL,
