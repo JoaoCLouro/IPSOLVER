@@ -61,13 +61,9 @@ KEEP_ALIVE = -1
 LOCAL_ALIASES = ["ollama", "local"]
 CLOUD_ALIASES = ["openrouter", "cloud"]
 OPENROUTER_STATUS_HINTS: dict[int, str] = {
-    400: "Bad request",
-    401: "Invalid or missing API key",
     402: "Insufficient credits",
     403: "Request blocked (moderation)",
     404: "Model or endpoint not found, or no provider supports tool use",
-    408: "Request timed out",
-    429: "Rate limited",
     502: "Model/provider is down or returned an invalid response",
     503: "No available provider for this model",
 }
@@ -1037,6 +1033,70 @@ class Provider:
                 "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
             )
 
+        parsed = self._parse_openrouter_response(response)
+        if isinstance(parsed, QueryResult):
+            return parsed
+
+        choice, usage = parsed
+        message = choice.get("message") or {}
+        tool_calls = tuple(
+            ToolCall(
+                (tc.get("function") or {}).get("name", ""),
+                self._parse_tool_args((tc.get("function") or {}).get("arguments")),
+                id=tc.get("id") or "",
+            )
+            for tc in (message.get("tool_calls") or ())
+        )
+
+        return QueryResult(
+            message.get("content") or "",
+            HTTPStatus.OK.value,
+            "",
+            MessageRole.HARNESS,
+            tool_calls=tool_calls,
+            thinking=message.get("reasoning") or None,
+            prompt_tokens=usage.get("prompt_tokens") or 0,
+            completion_tokens=usage.get("completion_tokens") or 0,
+            finish_reason=choice.get("finish_reason") or "unknown",
+        )
+
+    # ==================
+    # Cleanup Functions
+    # ==================
+
+    def destroy(self) -> None:
+        """
+        Close the connection. Safe to call more than once.
+        """
+        assert self._client is not None
+        self._client.close()
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.destroy()
+
+    # =======================
+    # Static Helper Functions
+    # =======================
+
+    @staticmethod
+    def _parse_tool_args(raw_args: Any) -> dict[str, object]:
+        """Decodes OpenRouter tool call arguments from a JSON string or dict."""
+        if isinstance(raw_args, dict):
+            return dict(raw_args)
+        if isinstance(raw_args, str) and raw_args.strip():
+            try:
+                parsed = json.loads(raw_args)
+                if isinstance(parsed, dict):
+                    return parsed
+            except ValueError:
+                logger.warning("Invalid tool arguments JSON from model: %r", raw_args)
+        return {}
+
+    @classmethod
+    def _parse_openrouter_response(
+        cls, response: httpx.Response
+    ) -> tuple[dict[str, Any], dict[str, Any]] | QueryResult:
+        """Validates an OpenRouter response and extracts `(choice, usage)` or an error `QueryResult`."""
         try:
             body: Any = response.json()
         except ValueError:
@@ -1047,7 +1107,7 @@ class Provider:
             return QueryResult(
                 "",
                 response.status_code,
-                self._openrouter_error_text(
+                cls._openrouter_error_text(
                     body, response.text, response.status_code, response.headers
                 ),
                 MessageRole.SYSTEM,
@@ -1073,7 +1133,7 @@ class Provider:
             return QueryResult(
                 "",
                 status,
-                self._openrouter_error_text(body, "", status),
+                cls._openrouter_error_text(body, "", status),
                 MessageRole.SYSTEM,
             )
 
@@ -1091,62 +1151,11 @@ class Provider:
             return QueryResult(
                 "",
                 HTTPStatus.BAD_GATEWAY.value,
-                self._openrouter_error_text({"error": choice["error"]}, ""),
+                cls._openrouter_error_text({"error": choice["error"]}, ""),
                 MessageRole.SYSTEM,
             )
 
-        message = choice.get("message") or {}
-
-        tool_calls: list[ToolCall] = []
-        for tc in message.get("tool_calls") or []:
-            fn = tc.get("function") or {}
-            raw_args = fn.get("arguments")
-            args: Any = {}
-            if isinstance(raw_args, str) and raw_args.strip():
-                try:
-                    args = json.loads(raw_args)
-                except ValueError:
-                    logger.warning(
-                        "Invalid tool arguments JSON from model: %r", raw_args
-                    )
-            elif isinstance(raw_args, dict):
-                args = raw_args
-            if not isinstance(args, dict):
-                args = {}
-            tool_calls.append(
-                ToolCall(fn.get("name", ""), dict(args), id=tc.get("id") or "")
-            )
-
-        usage = body.get("usage") or {}
-        return QueryResult(
-            message.get("content") or "",
-            HTTPStatus.OK.value,
-            "",
-            MessageRole.HARNESS,
-            tool_calls=tuple(tool_calls),
-            thinking=message.get("reasoning") or None,
-            prompt_tokens=usage.get("prompt_tokens") or 0,
-            completion_tokens=usage.get("completion_tokens") or 0,
-            finish_reason=choice.get("finish_reason") or "unknown",
-        )
-
-    # ==================
-    # Cleanup Functions
-    # ==================
-
-    def destroy(self) -> None:
-        """
-        Close the connection. Safe to call more than once.
-        """
-        assert self._client is not None
-        self._client.close()
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        self.destroy()
-
-    # =======================
-    # Static Helper Functions
-    # =======================
+        return choice, body.get("usage") or {}
 
     @staticmethod
     def _wire_messages(messages: list[Message]) -> list[dict[str, object]]:
@@ -1205,6 +1214,11 @@ class Provider:
         detail = detail or (fallback or "")[:300] or "Unknown OpenRouter error."
 
         hint = OPENROUTER_STATUS_HINTS.get(status)
+        if hint is None and status > 0:
+            try:
+                hint = HTTPStatus(status).phrase
+            except ValueError:
+                hint = None
         parts = [f"{hint}: {detail}" if hint else detail]
         if provider:
             parts.append(f"(upstream provider: {provider})")
@@ -1219,8 +1233,8 @@ class Provider:
         Converts Message objects to OpenAI/OpenRouter chat-completions messages.
 
         Differences from the Ollama wire format:
-          - assistant tool_calls need an id, type="function", and arguments as a JSON string
-          - tool results are role="tool" with a tool_call_id (not tool_name)
+        - assistant tool_calls need an id, type="function", and arguments as a JSON string
+        - tool results are role="tool" with a tool_call_id (not tool_name)
         """
         wire_messages: list[dict[str, object]] = []
         pending: list[tuple[str, str]] = []  # (tool name, call id) awaiting a result
