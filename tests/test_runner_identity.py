@@ -14,6 +14,14 @@ IDENTITY_VARIABLES = {
     "GIT_COMMITTER_EMAIL": "committer@example.invalid",
 }
 
+EXPECTED_MODE = {
+    None: None,
+    "local": "local",
+    "ollama": "local",
+    "cloud": "cloud",
+    "openrouter": "cloud",
+}
+
 
 @pytest.mark.parametrize("mode", [None, "local", "ollama", "cloud", "openrouter"])
 @pytest.mark.parametrize("override", [True, False])
@@ -29,8 +37,12 @@ def test_runner_passes_user_identity_without_changing_git_config(
         f"#!{Path(sys.executable).resolve()}\n"
         "import json, os, sys\n"
         "if 'run' in sys.argv:\n"
+        "    passed_mode = os.environ.get('MODE')\n"
+        "    for i, arg in enumerate(sys.argv):\n"
+        "        if arg == '-e' and i + 1 < len(sys.argv) and sys.argv[i + 1].startswith('MODE='):\n"
+        "            passed_mode = sys.argv[i + 1].split('=', 1)[1]\n"
         f"    identity = {{key: os.environ.get(key) for key in {IDENTITY_VARIABLES!r}}}\n"
-        "    print(json.dumps({'identity': identity, 'mode': os.environ.get('MODE')}))\n"
+        "    print(json.dumps({'identity': identity, 'mode': passed_mode}))\n"
     )
     docker.chmod(0o755)
     git = executables / "git"
@@ -46,7 +58,7 @@ def test_runner_passes_user_identity_without_changing_git_config(
     git.chmod(0o755)
 
     env = os.environ.copy()
-    for variable in IDENTITY_VARIABLES:
+    for variable in (*IDENTITY_VARIABLES, "MODE"):
         env.pop(variable, None)
     env["PATH"] = str(executables) + os.pathsep + env["PATH"]
     if override:
@@ -70,7 +82,7 @@ def test_runner_passes_user_identity_without_changing_git_config(
         check=True,
     )
     payload = json.loads(result.stdout)
-    assert payload["mode"] == (mode or "local")
+    assert payload["mode"] == EXPECTED_MODE[mode]
     identity = payload["identity"]
 
     if override:
