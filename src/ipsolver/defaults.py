@@ -1,10 +1,16 @@
+import json
 import os
 import re
+import urllib.error
+import urllib.request
 from enum import Enum
 from pathlib import Path
 
 OLLAMA_LOCAL_URL = os.getenv("OLLAMA_LOCAL_URL", "http://ollama:11434")
 SANDBOX_LOCAL_URL = os.getenv("SANDBOX_LOCAL_URL", "http://localhost:8080")
+OPENROUTER_URL = os.getenv("OPENROUTER_URL", "https://openrouter.ai/api/v1")
+
+OPENROUTER_ROUTING_SUFFIXES = (":nitro", ":floor", ":exacto", ":online")
 
 # mapping of python types to JSON schema types
 TYPE_MAP: dict[type, str] = {
@@ -182,4 +188,94 @@ def tool_type_from_input(input_str: str) -> list[ToolType]:
         selected.insert(0, ToolType.PROJECT)
     return selected or [
         tool_type for tool_type in ToolType if tool_type is not ToolType.ALL
+    ]
+
+
+def _supports_tools(item: dict) -> bool:
+    return "tools" in (item.get("supported_parameters") or [])
+
+
+def _is_free(item: dict) -> bool:
+    pricing = item.get("pricing") or {}
+    try:
+        return (
+            float(pricing.get("prompt", -1)) == 0.0
+            and float(pricing.get("completion", -1)) == 0.0
+        )
+    except TypeError, ValueError:
+        return False
+
+
+def validate_openrouter_model(
+    model: str,
+    api_key: str | None = None,
+    base_url: str = OPENROUTER_URL,
+    timeout: float = 10.0,
+) -> bool:
+    """Validate whether a tool-capable model ID is available on OpenRouter."""
+    candidate = model.strip()
+    if not candidate:
+        return False
+    for suffix in OPENROUTER_ROUTING_SUFFIXES:
+        if candidate.endswith(suffix):
+            candidate = candidate[: -len(suffix)]
+            break
+
+    key = api_key or os.getenv("OPENROUTER_API_KEY")
+    endpoint = (
+        f"{base_url.rstrip('/')}/models/user"
+        if key
+        else f"{base_url.rstrip('/')}/models"
+    )
+    headers = {"Accept": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+
+    request = urllib.request.Request(endpoint, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.URLError, TimeoutError, ValueError:
+        return False
+
+    available_ids = {
+        item.get("id")
+        for item in payload.get("data", [])
+        if isinstance(item, dict) and item.get("id") and _supports_tools(item)
+    }
+    return candidate in available_ids
+
+
+def get_free_openrouter_models(
+    api_key: str | None = None,
+    base_url: str = OPENROUTER_URL,
+    timeout: float = 10.0,
+) -> list[str]:
+    """Return available free, tool-capable model IDs filtered by user preferences."""
+    key = api_key or os.getenv("OPENROUTER_API_KEY")
+    if not key:
+        raise ValueError("OPENROUTER_API_KEY is required for /models/user")
+
+    endpoint = f"{base_url.rstrip('/')}/models/user"
+    request = urllib.request.Request(
+        endpoint,
+        headers={
+            "Accept": "application/json",
+            "Authorization": f"Bearer {key}",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+    except urllib.error.URLError, TimeoutError, ValueError:
+        return []
+
+    return [
+        item["id"]
+        for item in payload.get("data", [])
+        if isinstance(item, dict)
+        and item.get("id")
+        and _is_free(item)
+        and _supports_tools(item)
     ]

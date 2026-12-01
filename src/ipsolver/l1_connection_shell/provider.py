@@ -12,12 +12,18 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import httpx
 from ollama import ChatResponse, Client, ResponseError
 
-from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
+from ipsolver.defaults import (
+    OLLAMA_LOCAL_URL,
+    OPENROUTER_URL,
+    SANDBOX_LOCAL_URL,
+    get_free_openrouter_models,
+    validate_openrouter_model,
+)
 
 if TYPE_CHECKING:
     from llmlingua import PromptCompressor
@@ -60,6 +66,13 @@ KEEP_ALIVE = -1
 
 LOCAL_ALIASES = ["ollama", "local"]
 CLOUD_ALIASES = ["openrouter", "cloud"]
+OPENROUTER_STATUS_HINTS: dict[int, str] = {
+    402: "Insufficient credits",
+    403: "Request blocked (moderation)",
+    404: "Model or endpoint not found, or no provider supports tool use",
+    502: "Model/provider is down or returned an invalid response",
+    503: "No available provider for this model",
+}
 
 
 class ProviderType(enum.Enum):
@@ -95,6 +108,7 @@ class ToolCall:
 
     name: str
     arguments: dict[str, object]
+    id: str = ""  # needed for openrouter, optional ollama placeholder
 
 
 class Message:
@@ -724,7 +738,7 @@ class Provider:
         self.provider = provider
         self._keep_alive = KEEP_ALIVE
         self._context = ContextCompressor.from_env(self._summarize)
-        self._client: Client | None
+        self._client: Client | httpx.Client | None
         if provider == ProviderType.OLLAMA:
             self.model = model
             self._client = Client(
@@ -775,8 +789,31 @@ class Provider:
 
         else:
             self.model = model
-            # NOT YET IMPLEMENTED: self._client = OpenRouterClient(model=model, api_key=os.getenv("OPENROUTER_API_KEY"))
             self._client = None
+            if not dry_run:
+                key = os.getenv("OPENROUTER_API_KEY", "")
+                if not key:
+                    raise QueryError(
+                        HTTPStatus.UNAUTHORIZED.value, "OPENROUTER_API_KEY is not set."
+                    )
+                if not validate_openrouter_model(model, api_key=key):
+                    free_models = get_free_openrouter_models(api_key=key)[
+                        :10
+                    ]  # limited to the first 10 models as a suggestion!
+                    hint = (
+                        f" Available free tool models: {', '.join(free_models)}."
+                        if free_models
+                        else ""
+                    )
+                    raise QueryError(
+                        HTTPStatus.NOT_FOUND.value,
+                        f"OpenRouter model '{model}' is unavailable or does not support tools.{hint}",
+                    )
+                self._client = httpx.Client(
+                    base_url=OPENROUTER_URL,
+                    headers={"Authorization": f"Bearer {key}"},
+                    timeout=httpx.Timeout(120.0, connect=30.0),
+                )
 
     # ==========================
     # Public Query Functions
@@ -845,7 +882,8 @@ class Provider:
         """One-shot, tool-free chat used by the ContextCompressor to summarize history."""
         if self._client is None or self.provider != ProviderType.OLLAMA:
             return ""
-        response = self._client.chat(
+        client = cast(Client, self._client)  # mypy only no runtime effect
+        response = client.chat(
             model=self.model,
             messages=[
                 {"role": "system", "content": instructions},
@@ -892,8 +930,12 @@ class Provider:
 
         # Use the Ollama client to send the message
         assert self._client is not None
+        client = cast(
+            Client, self._client
+        )  # typechecker fix for mypy, no runtime effects
+
         try:
-            stream: Iterator[ChatResponse] = self._client.chat(
+            stream: Iterator[ChatResponse] = client.chat(
                 model=self.model,
                 messages=wire_messages,
                 tools=tool_schemas or None,
@@ -962,6 +1004,7 @@ class Provider:
     ) -> QueryResult:
         """
         Sends a query to the OpenRouter LLM provider.
+        Chat completions endpoint is used.
 
         Args:
             messages (list[Message]): The messages to send.
@@ -970,9 +1013,70 @@ class Provider:
         Returns:
             QueryResult: The result of the query.
         """
-        # NOT YET IMPLEMENTED
+        if self._client is None:
+            return QueryResult(
+                "",
+                HTTPStatus.SERVICE_UNAVAILABLE.value,
+                "No client established.",
+                MessageRole.SYSTEM,
+            )
+
+        client = cast(httpx.Client, self._client)  # mypy only, no runtime effect
+        wire_messages = self._wire_messages_openrouter(messages)
+
+        logger.debug(
+            "tools %s msgs %s",
+            self._short_hash(tool_schemas),
+            [self._short_hash(m) for m in wire_messages],
+        )
+
+        payload: dict[str, object] = {
+            "model": self.model,
+            "messages": wire_messages,
+            "stream": False,
+        }
+        if tool_schemas:
+            payload["tools"] = tool_schemas
+
+        try:
+            response = client.post("/chat/completions", json=payload)
+        except httpx.TimeoutException:
+            return QueryResult(
+                "",
+                HTTPStatus.GATEWAY_TIMEOUT.value,
+                "OpenRouter timed out.",
+                MessageRole.SYSTEM,
+            )
+        except httpx.TransportError as e:
+            return QueryResult(
+                "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
+            )
+
+        parsed = self._parse_openrouter_response(response)
+        if isinstance(parsed, QueryResult):
+            return parsed
+
+        choice, usage = parsed
+        message = choice.get("message") or {}
+        tool_calls = tuple(
+            ToolCall(
+                (tc.get("function") or {}).get("name", ""),
+                self._parse_tool_args((tc.get("function") or {}).get("arguments")),
+                id=tc.get("id") or "",
+            )
+            for tc in (message.get("tool_calls") or ())
+        )
+
         return QueryResult(
-            "", HTTPStatus.NOT_IMPLEMENTED.value, "OpenRouter not yet implemented."
+            message.get("content") or "",
+            HTTPStatus.OK.value,
+            "",
+            MessageRole.HARNESS,
+            tool_calls=tool_calls,
+            thinking=message.get("reasoning") or None,
+            prompt_tokens=usage.get("prompt_tokens") or 0,
+            completion_tokens=usage.get("completion_tokens") or 0,
+            finish_reason=choice.get("finish_reason") or "unknown",
         )
 
     # ==================
@@ -992,6 +1096,85 @@ class Provider:
     # =======================
     # Static Helper Functions
     # =======================
+
+    @staticmethod
+    def _parse_tool_args(raw_args: Any) -> dict[str, object]:
+        """Decodes OpenRouter tool call arguments from a JSON string or dict."""
+        if isinstance(raw_args, dict):
+            return dict(raw_args)
+        if isinstance(raw_args, str) and raw_args.strip():
+            try:
+                parsed = json.loads(raw_args)
+                if isinstance(parsed, dict):
+                    return parsed
+            except ValueError:
+                logger.warning("Invalid tool arguments JSON from model: %r", raw_args)
+        return {}
+
+    @classmethod
+    def _parse_openrouter_response(
+        cls, response: httpx.Response
+    ) -> tuple[dict[str, Any], dict[str, Any]] | QueryResult:
+        """Validates an OpenRouter response and extracts `(choice, usage)` or an error `QueryResult`."""
+        try:
+            body: Any = response.json()
+        except ValueError:
+            body = None
+
+        # http errors
+        if response.status_code >= 400:
+            return QueryResult(
+                "",
+                response.status_code,
+                cls._openrouter_error_text(
+                    body, response.text, response.status_code, response.headers
+                ),
+                MessageRole.SYSTEM,
+            )
+
+        if not isinstance(body, dict):
+            return QueryResult(
+                "",
+                HTTPStatus.BAD_GATEWAY.value,
+                "Invalid (non-JSON) response from OpenRouter.",
+                MessageRole.SYSTEM,
+            )
+
+        # OpenRouter can return an error object with a 200 status
+        if body.get("error"):
+            err = body["error"]
+            code = err.get("code") if isinstance(err, dict) else None
+            status = (
+                code
+                if isinstance(code, int) and code >= 400
+                else HTTPStatus.BAD_GATEWAY.value
+            )
+            return QueryResult(
+                "",
+                status,
+                cls._openrouter_error_text(body, "", status),
+                MessageRole.SYSTEM,
+            )
+
+        choices = body.get("choices") or []
+        if not choices:
+            return QueryResult(
+                "",
+                HTTPStatus.BAD_GATEWAY.value,
+                "Empty response from OpenRouter.",
+                MessageRole.SYSTEM,
+            )
+
+        choice = choices[0]
+        if choice.get("error"):
+            return QueryResult(
+                "",
+                HTTPStatus.BAD_GATEWAY.value,
+                cls._openrouter_error_text({"error": choice["error"]}, ""),
+                MessageRole.SYSTEM,
+            )
+
+        return choice, body.get("usage") or {}
 
     @staticmethod
     def _wire_messages(messages: list[Message]) -> list[dict[str, object]]:
@@ -1018,6 +1201,98 @@ class Provider:
             if msg.tool_name:
                 wire["tool_name"] = msg.tool_name
             wire_messages.append(wire)
+        return wire_messages
+
+    @staticmethod
+    def _short_hash(o: object) -> str:
+        import hashlib
+
+        return hashlib.md5(
+            json.dumps(o, sort_keys=True, default=str).encode()
+        ).hexdigest()[:8]
+
+    @staticmethod
+    def _openrouter_error_text(
+        body: Any,
+        fallback: str,
+        status: int = 0,
+        headers: Any = None,
+    ) -> str:
+        """Builds a readable error message from an OpenRouter error response."""
+        detail = ""
+        provider = ""
+        if isinstance(body, dict):
+            err = body.get("error")
+            if isinstance(err, dict):
+                detail = str(err.get("message") or "")
+                meta = err.get("metadata")
+                if isinstance(meta, dict):
+                    provider = str(meta.get("provider_name") or "")
+            elif isinstance(err, str):
+                detail = err
+        detail = detail or (fallback or "")[:300] or "Unknown OpenRouter error."
+
+        hint = OPENROUTER_STATUS_HINTS.get(status)
+        if hint is None and status > 0:
+            try:
+                hint = HTTPStatus(status).phrase
+            except ValueError:
+                hint = None
+        parts = [f"{hint}: {detail}" if hint else detail]
+        if provider:
+            parts.append(f"(upstream provider: {provider})")
+        retry = headers.get("retry-after") if headers is not None else None
+        if status == 429 and retry:
+            parts.append(f"Retry-After: {retry}")
+        return " ".join(parts)
+
+    @staticmethod
+    def _wire_messages_openrouter(messages: list[Message]) -> list[dict[str, object]]:
+        """
+        Converts Message objects to OpenAI/OpenRouter chat-completions messages.
+
+        Differences from the Ollama wire format:
+        - assistant tool_calls need an id, type="function", and arguments as a JSON string
+        - tool results are role="tool" with a tool_call_id (not tool_name)
+        """
+        wire_messages: list[dict[str, object]] = []
+        pending: list[tuple[str, str]] = []  # (tool name, call id) awaiting a result
+
+        for i, msg in enumerate(messages):
+            role = WIRE_ROLE[msg.role]
+
+            if msg.tool_calls:
+                pending = []
+                calls: list[dict[str, object]] = []
+                for j, c in enumerate(msg.tool_calls):
+                    call_id = c.id or f"call_{i}_{j}"  # stable fallback id
+                    pending.append((c.name, call_id))
+                    calls.append(
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {
+                                "name": c.name,
+                                "arguments": json.dumps(c.arguments),
+                            },
+                        }
+                    )
+                wire_messages.append(
+                    {"role": role, "content": msg.content or None, "tool_calls": calls}
+                )
+            elif role == "tool":
+                call_id = ""
+                for k, (name, cid) in enumerate(pending):
+                    if name == msg.tool_name:
+                        call_id = cid
+                        del pending[k]
+                        break
+                wire_messages.append(
+                    {"role": "tool", "tool_call_id": call_id, "content": msg.content}
+                )
+            else:
+                wire_messages.append({"role": role, "content": msg.content})
+
         return wire_messages
 
 

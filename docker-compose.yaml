@@ -63,6 +63,9 @@ services:
       - OLLAMA_LOCAL_URL=http://ollama:11434
       - SANDBOX_LOCAL_URL=http://sandbox:8080
       - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3:1.7b}
+      - MODE=${MODE:-local}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-baidu/ernie-5.5-flash-preview:free}
       - CONTEXT_LENGTH=${CONTEXT_LENGTH:-16384}
       - MAX_TOKENS=${MAX_TOKENS:-2048}
       - ENABLE_LLMLINGUA=${ENABLE_LLMLINGUA:-0}
@@ -82,6 +85,7 @@ services:
     networks:
       - llm
       - exec
+      - internet
     volumes:
       - harness-data:/data
     read_only: true
@@ -135,6 +139,7 @@ services:
       - no-new-privileges:true
 
 networks:
+  internet: {}
   llm:
     internal: true
   exec:

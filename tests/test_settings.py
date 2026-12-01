@@ -79,14 +79,12 @@ def test_token_floor_respects_custom_max_ram(
     monkeypatch: pytest.MonkeyPatch, valid_git_env: None
 ) -> None:
     monkeypatch.setenv("MAX_RAM", "32")
-    monkeypatch.setenv("MAX_TOKENS", "4096")
-    monkeypatch.setenv("CONTEXT_LENGTH", "8192")
+    monkeypatch.setenv("MAX_TOKENS", "9000")
+    monkeypatch.setenv("CONTEXT_LENGTH", "9000")
 
     cfg = Settings(_env_file=None)
-
-    # 32 * 1024 = 32768 overrides the smaller configured token values
-    assert cfg.MAX_TOKENS == 32768
-    assert cfg.CONTEXT_LENGTH == 32768
+    assert cfg.MAX_TOKENS == 32 * 1024
+    assert cfg.CONTEXT_LENGTH == 32 * 1024
 
 
 @pytest.mark.parametrize(
@@ -155,3 +153,133 @@ def test_verify_ollama_model_missing_raises(
 
     with pytest.raises(ValueError, match="not available"):
         cfg.verify_ollama_model()
+
+
+# ---------------------------------------------------------------------------
+# Additional coverage
+# ---------------------------------------------------------------------------
+
+
+def test_no_git_warning_when_credentials_set(valid_git_env: None) -> None:
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        Settings(_env_file=None)
+
+
+def test_cloud_mode_requires_api_key(
+    monkeypatch: pytest.MonkeyPatch, valid_git_env: None
+) -> None:
+    monkeypatch.setenv("MODE", "cloud")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    with pytest.raises(ValidationError, match="OPENROUTER_API_KEY"):
+        Settings(_env_file=None)
+
+
+def test_cloud_mode_with_api_key_loads(
+    monkeypatch: pytest.MonkeyPatch, valid_git_env: None
+) -> None:
+    monkeypatch.setenv("MODE", "cloud")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+
+    assert Settings(_env_file=None).MODE == "cloud"
+
+
+def test_token_floor_warns_when_overriding(
+    monkeypatch: pytest.MonkeyPatch, valid_git_env: None
+) -> None:
+    monkeypatch.setenv("MAX_TOKENS", "9000")
+
+    with pytest.warns(UserWarning, match="MAX_TOKENS=9000 is below the floor"):
+        Settings(_env_file=None)
+
+
+@patch("ipsolver.settings.OllamaClient")
+def test_verify_ollama_untagged_matches_latest(
+    mock_client_cls: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    valid_git_env: None,
+) -> None:
+    monkeypatch.setenv("OLLAMA_MODEL", "llama3.2")
+    mock_client_cls.return_value.list.return_value = SimpleNamespace(
+        models=[SimpleNamespace(model="llama3.2:latest")]
+    )
+
+    Settings(_env_file=None).verify_ollama_model()
+
+
+@patch("ipsolver.settings.OllamaClient")
+def test_verify_ollama_closes_client_on_error(
+    mock_client_cls: MagicMock, valid_git_env: None
+) -> None:
+    mock_instance = mock_client_cls.return_value
+    mock_instance.list.side_effect = ConnectionError("down")
+
+    with pytest.raises(ConnectionError):
+        Settings(_env_file=None).verify_ollama_model()
+    mock_instance.close.assert_called_once()
+
+
+def _openrouter_response(ids: list[str]) -> MagicMock:
+    resp = MagicMock()
+    resp.json.return_value = {"data": [{"id": i} for i in ids]}
+    return resp
+
+
+@patch("ipsolver.settings.httpx.get")
+def test_verify_openrouter_success(
+    mock_get: MagicMock, monkeypatch: pytest.MonkeyPatch, valid_git_env: None
+) -> None:
+    monkeypatch.setenv("OPENROUTER_MODEL", "vendor/model:free")
+    mock_get.return_value = _openrouter_response(["vendor/model:free", "other/x"])
+
+    Settings(_env_file=None).verify_openrouter_model()
+
+    assert mock_get.call_args.args[0] == "https://openrouter.ai/api/v1/models"
+    assert "timeout" in mock_get.call_args.kwargs
+
+
+@patch("ipsolver.settings.httpx.get")
+def test_verify_openrouter_missing_model(
+    mock_get: MagicMock, monkeypatch: pytest.MonkeyPatch, valid_git_env: None
+) -> None:
+    monkeypatch.setenv("OPENROUTER_MODEL", "vendor/missing")
+    mock_get.return_value = _openrouter_response(["other/x"])
+
+    with pytest.raises(ValueError, match="not available"):
+        Settings(_env_file=None).verify_openrouter_model()
+
+
+@patch("ipsolver.settings.httpx.get")
+def test_verify_openrouter_http_error(mock_get: MagicMock, valid_git_env: None) -> None:
+    import httpx
+
+    mock_get.side_effect = httpx.ConnectError("boom")
+
+    with pytest.raises(ValueError, match="Failed to fetch"):
+        Settings(_env_file=None).verify_openrouter_model()
+
+
+@patch("ipsolver.settings.Settings.verify_openrouter_model")
+@patch("ipsolver.settings.Settings.verify_ollama_model")
+@pytest.mark.parametrize(
+    ("mode", "ollama_calls", "or_calls"), [("local", 1, 0), ("cloud", 0, 1)]
+)
+def test_verify_model_available_dispatches_by_mode(
+    mock_ollama: MagicMock,
+    mock_or: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    valid_git_env: None,
+    mode: str,
+    ollama_calls: int,
+    or_calls: int,
+) -> None:
+    monkeypatch.setenv("MODE", mode)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+
+    Settings(_env_file=None).verify_model_available()
+
+    assert mock_ollama.call_count == ollama_calls
+    assert mock_or.call_count == or_calls
