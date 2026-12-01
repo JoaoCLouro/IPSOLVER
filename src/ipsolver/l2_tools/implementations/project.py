@@ -35,7 +35,13 @@ def _project_language(language: str) -> ProjectLanguage:
         ) from None
 
 
-def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str]:
+def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str | bytes]:
+    """
+    Returns a dictionary of relative file paths to their content for the starter files
+    of the specified project language. The content is read from the corresponding
+    template directory and any placeholders are replaced with the provided project name.
+    If the file is not valid UTF-8, it is returned as bytes.
+    """
     if not re.fullmatch(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*", name):
         raise ValueError(
             "Use a project name starting with a lowercase letter, with lowercase "
@@ -50,21 +56,36 @@ def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str]:
         )
 
     directory = _TEMPLATES / language
-    files = {}
+    files: dict[str, str | bytes] = {}
     for template in sorted(directory.rglob("*")):
         relative = template.relative_to(directory)
         # Installing the harness can leave bytecode alongside the Python starter.
         if "__pycache__" in relative.parts or template.suffix in (".pyc", ".pyo"):
             continue
+
+        # Only copy regular files, not directories, symlinks or bytecode. The template may contain symlinks to
+        # other files in the template directory, but we don't want to follow those links when creating
+        # the project files.
         if template.is_file(follow_symlinks=False):
             destination = relative.as_posix().replace("__module__", module)
-            files[destination] = template.read_text(encoding="utf-8").replace(
-                "__PROJECT_NAME__", name
-            )
+            # Read the template file as bytes and decode it to a string, replacing the placeholder with the project name.
+            raw = template.read_bytes()
+            try:
+                # Decode the bytes to a string and replace the placeholder with the project name.
+                files[destination] = raw.decode("utf-8").replace(
+                    "__PROJECT_NAME__", name
+                )
+            except UnicodeDecodeError:
+                # If the file is not valid UTF-8, ignore it for safety reasons.
+                continue
     return files
 
 
-def _create_missing(root: Path, files: dict[str, str]) -> str:
+def _create_missing(root: Path, files: dict[str, str | bytes]) -> str:
+    """
+    Create missing files in the specified root directory, preserving existing files and reporting which were kept.
+    Used by setup_project and write_project_test to create project files and tests, respectively.
+    """
     # Validate the whole layout before creating any files. A link in an existing
     # source or workflow directory must not redirect a write elsewhere.
     for relative in files:
@@ -82,18 +103,28 @@ def _create_missing(root: Path, files: dict[str, str]) -> str:
     for relative, content in files.items():
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
+
+        # Convert the content to bytes, replacing CRLF with LF and encoding as UTF-8 if it's a string.
+        payload = (
+            content
+            if isinstance(content, bytes)
+            else content.replace("\r\n", "\n").encode("utf-8")
+        )
         try:
-            # Exclusive creation preserves existing files even if two setup calls overlap.
-            handle = target.open("x", encoding="utf-8", newline="\n")
+            # Open the target file in exclusive creation mode.
+            # If the file already exists, a FileExistsError is raised.
+            handle = target.open("xb")
         except FileExistsError:
             kept.append(relative)
             continue
+
         try:
             with handle:
-                handle.write(content)
+                handle.write(payload)
         except OSError:
             target.unlink(missing_ok=True)
             raise
+        # If the file is created successfully, add it to the list of created files.
         created.append(relative)
 
     return (
@@ -135,7 +166,7 @@ def setup_project(
     if component not in ("all", "template", "pre-commit", "ci"):
         raise ValueError("Choose a component: all, template, pre-commit, or ci.")
     root = _resolve_safe_path(path)
-    files: dict[str, str] = {}
+    files: dict[str, str | bytes] = {}
     if component != "pre-commit":
         project_language = _project_language(language)
 

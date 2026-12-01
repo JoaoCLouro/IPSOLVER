@@ -1,19 +1,29 @@
+from __future__ import (
+    annotations,  # Prevents NameError on TYPE_CHECKING annotations at runtime
+)
+
 import enum
 import json
 import logging
+import math
 import os
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
-from typing import Any
-
-logger = logging.getLogger(__name__)
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import httpx
 from ollama import ChatResponse, Client, ResponseError
 
 from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
+
+if TYPE_CHECKING:
+    from llmlingua import PromptCompressor
+
+logger = logging.getLogger(__name__)
+
 
 """
     A module for managing connections to different types of services.
@@ -21,6 +31,31 @@ from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
     for both local and cloud-based services as well as a sandbox environment.
     The module includes error handling and result unwrapping for query responses.
 """
+
+
+DEFAULT_CONTEXT_LENGTH = 8192
+
+
+def _env_int(name: str, default: int) -> int:
+    """Reads a positive integer from the environment, falling back to `default`."""
+    try:
+        value = int(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    """Reads a boolean flag from the environment."""
+    val = os.getenv(name)
+    if val is None:
+        return default
+    return val.strip().lower() in {"1", "true", "yes", "on"}
+
+
+# How long Ollama keeps the model loaded after a request: -1 means until it is
+# explicitly unloaded (a bare number is seconds, so 1 would unload after one second).
+KEEP_ALIVE = -1
 
 
 LOCAL_ALIASES = ["ollama", "local"]
@@ -71,6 +106,8 @@ class Message:
         role (MessageRole): The role of the message sender.
         tool_calls (tuple[ToolCall, ...]): A tuple of tool calls associated with the message.
         tool_name (str | None): The name of the tool associated with the message, if any.
+        compressed (bool): True once the content was shrunk by the ContextCompressor, so it is never shrunk twice.
+        summary (bool): True if this message stands in for older messages that were summarized away.
 
 
     Message Structure:
@@ -121,6 +158,8 @@ class Message:
         tool_calls: tuple[ToolCall, ...] = (),
         tool_name: str | None = None,
         finish_reason: str = "",
+        compressed: bool = False,
+        summary: bool = False,
     ):
         self.role: MessageRole = role
         self.content: str = content
@@ -132,6 +171,22 @@ class Message:
         )
         self.finish_reason: str = (
             finish_reason  # on the model's final response; "" means not finished yet
+        )
+        self.compressed: bool = compressed  # content was shrunk to fit the context window; never shrink twice
+        self.summary: bool = (
+            summary  # stands in for older messages summarized to fit the context window
+        )
+
+    def with_content(self, content: str, *, compressed: bool = False) -> Message:
+        """Returns a copy of this message with new content; the original is left untouched."""
+        return Message(
+            role=self.role,
+            content=content,
+            tool_calls=self.tool_calls,
+            tool_name=self.tool_name,
+            finish_reason=self.finish_reason,
+            compressed=compressed,
+            summary=self.summary,
         )
 
     def __str__(self):
@@ -245,6 +300,398 @@ class QueryResult:
         return func(self.err)
 
 
+# (instructions, text) -> summary text. Raises or returns "" on failure.
+Summarizer = Callable[[str, str], str]
+
+
+class ContextCompressor:
+    """
+    Keeps a conversation inside the model's context window.
+
+    Meant to be called from the agent loop (via Provider.fit_context), NOT from
+    Provider.query: the loop must replace its history with the returned list so
+    shrunk messages stay shrunk on every later turn.
+
+    Policy, in order, stopping as soon as the conversation fits:
+        1. Shrink old SANDBOX (tool result) messages, oldest first, and only by as
+           much as the overflow requires (never below a small floor). LLMLingua-2
+           does the shrinking, force-keeping digits and line breaks; if it cannot
+           be loaded or fails, head+tail truncation is used instead.
+        2. Summarize history: everything between the task statement (leading
+           SYSTEM messages and the first USER message) and a recent tail is
+           replaced by one summary message written by the LLM itself. The tail
+           never starts with an orphaned tool result, and the summary is rebuilt
+           down to ~60% of the budget so this does not run again next turn.
+           If summarization fails, the old messages are replaced by a short
+           "omitted" note, which is still better than Ollama silently
+           truncating the front of the prompt.
+    The heavy model is loaded lazily, only when the cheap estimate says the
+    conversation might not fit.
+
+    Assumptions: CONTEXT_LENGTH is the context size handed to Ollama (num_ctx) and
+    MAX_TOKENS is the output cap, reserved out of that window (at most a quarter).
+    """
+
+    # Deliberately pessimistic (code/JSON run ~2 chars per token) so the cheap
+    # check can only trigger the precise one unnecessarily, never skip it wrongly.
+    _FAST_CHARS_PER_TOKEN = 2.0
+    # The BERT tokenizer is not the Ollama model's tokenizer: keep a margin.
+    _SAFETY_FACTOR = 0.85
+    _PER_MESSAGE_OVERHEAD = 8
+    _MIN_MESSAGE_TOKENS = 128
+    SUMMARY_MAX_TOKENS = 512
+    _SUMMARY_TARGET_FRACTION = 0.6
+    _SUMMARY_HEADER = "[Summary of the earlier conversation]\n"
+    SUMMARY_INSTRUCTIONS = (
+        "You compress the earlier part of an agent conversation so the agent can "
+        "continue the task without it. Write a terse plain-text summary. Keep: the "
+        "goal, decisions made, key facts, numbers, names, file paths, which tool "
+        "calls were made and what they returned, errors hit, and what is still "
+        "open. If an EXISTING SUMMARY is given, merge the new messages into it "
+        "rather than repeating it. No preamble, no commentary."
+    )
+    _MODEL_NAME = "microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank"
+    _FORCE_TOKENS: ClassVar[list[str]] = ["\n", ".", "?", "!", ","]
+    _TRUNCATION_MARKER = "\n[... truncated ...]\n"
+
+    def __init__(
+        self,
+        context_length: int,
+        output_reserve: int,
+        summarizer: Summarizer | None = None,
+        enable_llmlingua: bool = False,
+    ) -> None:
+        self.context_length = context_length
+        self.output_reserve = output_reserve
+        self._summarizer = summarizer
+        self.enable_llmlingua = enable_llmlingua
+        self._compressor: PromptCompressor | None = None
+        self._load_failed = False
+        self._lock = threading.Lock()
+
+    @classmethod
+    def from_env(cls, summarizer: Summarizer | None = None) -> ContextCompressor:
+        context_length = _env_int("CONTEXT_LENGTH", DEFAULT_CONTEXT_LENGTH)
+        max_tokens = _env_int("MAX_TOKENS", context_length // 4)
+        enable_llmlingua = _env_bool("ENABLE_LLMLINGUA", False)
+        return cls(
+            context_length,
+            min(max_tokens, context_length // 4),
+            summarizer,
+            enable_llmlingua=enable_llmlingua,
+        )
+
+    @property
+    def summary_tokens(self) -> int:
+        """Output cap for one summarization call (also the space reserved for the summary)."""
+        return min(self.SUMMARY_MAX_TOKENS, self.context_length // 8)
+
+    def fit(
+        self,
+        messages: list[Message],
+        tool_schemas: list[dict[str, object]],
+        pin_from: int | None = None,
+    ) -> list[Message]:
+        """
+        Returns `messages`, with old tool results shrunk (and, if that is not
+        enough, older history summarized) when the conversation would not fit.
+        Never mutates the input. If it still cannot fit, it logs a warning and
+        returns the best effort.
+
+        `pin_from`: messages from this index on are never summarized (their tool
+        results may still be shrunk), so the current turn survives intact. That
+        suffix keeps its length, so it starts at len(result) - (len(messages) - pin_from).
+        """
+        budget = self._input_budget(tool_schemas)
+
+        # Cheap path: no model, no tokenizer.
+        if self._estimate_total(messages) <= budget:
+            return messages
+
+        # Precise path (loads the tokenizer once).
+        counts = [self._count(m.content) for m in messages]
+        overheads = [self._overhead(m) for m in messages]
+        overflow = sum(counts) + sum(overheads) - budget
+        if overflow <= 0:
+            return messages
+
+        fitted = list(messages)
+        for i, msg in enumerate(messages):
+            if overflow <= 0:
+                break
+            if msg.role is not MessageRole.SANDBOX or msg.compressed:
+                continue
+            target = max(self._MIN_MESSAGE_TOKENS, counts[i] - overflow)
+            if target >= counts[i]:
+                continue
+            shrunk = self._shrink(msg.content, target)
+            saved = counts[i] - self._count(shrunk)
+            if saved <= 0:
+                continue
+            fitted[i] = msg.with_content(shrunk, compressed=True)
+            overflow -= saved
+
+        if overflow > 0:
+            # Tool results are as small as they go; summarize old history.
+            for i, msg in enumerate(fitted):
+                counts[i] = self._count(msg.content)
+            fitted = self._summarize_history(
+                fitted, counts, overheads, budget, pin_from
+            )
+
+            # Last resort: if a single turn is still over budget, trim SANDBOX
+            # results below _MIN_MESSAGE_TOKENS so Ollama doesn't truncate the prompt.
+            remaining = (
+                sum(self._count(m.content) + self._overhead(m) for m in fitted) - budget
+            )
+            if remaining > 0:
+                for i, msg in enumerate(fitted):
+                    if remaining <= 0:
+                        break
+                    if msg.role is MessageRole.SANDBOX:
+                        cur = self._count(msg.content)
+                        target = max(32, cur - remaining)
+                        if target < cur:
+                            shrunk = self._truncate(msg.content, target)
+                            remaining -= cur - self._count(shrunk)
+                            fitted[i] = msg.with_content(shrunk, compressed=True)
+        return fitted
+
+    # ---- history summarization
+
+    def _summarize_history(
+        self,
+        messages: list[Message],
+        counts: list[int],
+        overheads: list[int],
+        budget: int,
+        pin_from: int | None = None,
+    ) -> list[Message]:
+        costs = [c + o for c, o in zip(counts, overheads, strict=True)]
+        head_end = self._head_end(messages)
+        cut = self._tail_start(messages, costs, head_end, budget, pin_from)
+        if cut <= head_end:
+            logger.warning(
+                "Nothing left to summarize; context is ~%d tokens over budget",
+                sum(costs) - budget,
+            )
+            return messages
+
+        middle = messages[head_end:cut]
+        text = self._summarize_messages(middle)
+        if text is None:
+            logger.warning(
+                "Summarization failed; omitting %d old messages", len(middle)
+            )
+            text = f"{len(middle)} earlier messages were omitted to fit the context window."
+        summary = Message(
+            MessageRole.USER,
+            self._SUMMARY_HEADER + text,
+            compressed=True,
+            summary=True,
+        )
+        result = messages[:head_end] + [summary] + messages[cut:]
+
+        total = (
+            sum(costs[:head_end])
+            + self._count(summary.content)
+            + self._PER_MESSAGE_OVERHEAD
+            + sum(costs[cut:])
+        )
+        if total > budget:
+            logger.warning(
+                "Context still ~%d tokens over budget after summarizing", total - budget
+            )
+        return result
+
+    @staticmethod
+    def _head_end(messages: list[Message]) -> int:
+        """Index just after the task statement: the first real USER message (and anything before it)."""
+        for i, msg in enumerate(messages):
+            if msg.role is MessageRole.USER and not msg.summary:
+                return i + 1
+        lead = 0
+        while lead < len(messages) and messages[lead].role is MessageRole.SYSTEM:
+            lead += 1
+        return lead
+
+    def _tail_start(
+        self,
+        messages: list[Message],
+        costs: list[int],
+        head_end: int,
+        budget: int,
+        pin_from: int | None = None,
+    ) -> int:
+        """Index where the verbatim tail begins; everything in [head_end, index) gets summarized."""
+        room = (
+            int(budget * self._SUMMARY_TARGET_FRACTION)
+            - sum(costs[:head_end])
+            - self.summary_tokens
+        )
+        cut = len(messages) - 1  # the newest message is always kept
+        if pin_from is not None:
+            cut = min(cut, max(pin_from, 0))  # so is everything from pin_from on
+        used = sum(costs[cut:])
+        while cut - 1 >= head_end and used + costs[cut - 1] <= room:
+            cut -= 1
+            used += costs[cut]
+        # A tool result must stay with the assistant message that requested it.
+        while cut > head_end and messages[cut].role is MessageRole.SANDBOX:
+            cut -= 1
+        return cut
+
+    def _summarize_messages(self, middle: list[Message]) -> str | None:
+        """Folds `middle` into one summary in size-bounded rounds. None means it failed."""
+        limit = max((self.context_length - self.summary_tokens) // 2, 256)
+        cap = max(limit // 2, self._MIN_MESSAGE_TOKENS)
+
+        running = ""
+        pending: list[str] = []
+        used = 0
+        for msg in middle:
+            if msg.summary:
+                running = msg.content.removeprefix(self._SUMMARY_HEADER)
+                continue
+            line = self._render(msg, cap)
+            cost = self._estimate_text(line)
+            if pending and used + cost > limit:
+                folded = self._fold(running, pending)
+                if folded is None:
+                    return None
+                running, pending, used = folded, [], 0
+            pending.append(line)
+            used += cost
+        if pending:
+            return self._fold(running, pending)
+        return running or None
+
+    def _fold(self, running: str, lines: list[str]) -> str | None:
+        if self._summarizer is None:
+            return None
+        prompt = f"EXISTING SUMMARY:\n{running}\n\n" if running else ""
+        prompt += "NEW MESSAGES:\n" + "\n\n".join(lines)
+        try:
+            text = self._summarizer(self.SUMMARY_INSTRUCTIONS, prompt).strip()
+        except Exception:
+            logger.exception("History summarization call failed")
+            return None
+        return text or None
+
+    def _render(self, msg: Message, cap_tokens: int) -> str:
+        content = self._truncate(msg.content, cap_tokens)
+        if msg.role is MessageRole.USER:
+            return f"USER: {content}"
+        if msg.role is MessageRole.SYSTEM:
+            return f"SYSTEM: {content}"
+        if msg.role is MessageRole.SANDBOX:
+            return f"TOOL RESULT ({msg.tool_name or 'tool'}): {content}"
+        line = f"ASSISTANT: {content}"
+        if msg.tool_calls:
+            calls = "; ".join(
+                f"{c.name}({json.dumps(c.arguments, default=str)})"
+                for c in msg.tool_calls
+            )
+            line += f"\nASSISTANT TOOL CALLS: {self._truncate(calls, cap_tokens)}"
+        return line
+
+    # ---- budget and token accounting
+
+    def _input_budget(self, tool_schemas: list[dict[str, object]]) -> int:
+        usable = int((self.context_length - self.output_reserve) * self._SAFETY_FACTOR)
+        schema_tokens = self._estimate_text(json.dumps(tool_schemas, default=str))
+        return max(usable - schema_tokens, self._MIN_MESSAGE_TOKENS)
+
+    def _estimate_text(self, text: str) -> int:
+        return math.ceil(len(text) / self._FAST_CHARS_PER_TOKEN)
+
+    def _overhead(self, msg: Message) -> int:
+        """Tokens a message costs beyond its content: role framing and tool-call payloads."""
+        extra = self._PER_MESSAGE_OVERHEAD
+        for call in msg.tool_calls:
+            extra += self._estimate_text(
+                call.name + json.dumps(call.arguments, default=str)
+            )
+        return extra
+
+    def _estimate_total(self, messages: list[Message]) -> int:
+        return sum(self._estimate_text(m.content) + self._overhead(m) for m in messages)
+
+    def _count(self, text: str) -> int:
+        compressor = self._load()
+        if compressor is None:
+            return self._estimate_text(text)
+        try:
+            return int(compressor.get_token_length(text))
+        except Exception:
+            logger.exception("LLMLingua token count failed; using estimate")
+            return self._estimate_text(text)
+
+    # ---- shrinking
+
+    def _shrink(self, text: str, target_tokens: int) -> str:
+        compressor = self._load()
+        if compressor is not None:
+            try:
+                result: dict[str, Any] = compressor.compress_prompt(
+                    [text],
+                    target_token=target_tokens,
+                    force_tokens=list(self._FORCE_TOKENS),
+                    force_reserve_digit=True,
+                    drop_consecutive=True,
+                )
+                shrunk = str(result["compressed_prompt"]).strip()
+                if shrunk:
+                    return shrunk
+            except Exception:
+                logger.exception("LLMLingua compression failed; truncating instead")
+        return self._truncate(text, target_tokens)
+
+    def _truncate(self, text: str, target_tokens: int) -> str:
+        """Keeps the head and the tail (usually the most informative parts) of the text."""
+        max_chars = int(target_tokens * self._FAST_CHARS_PER_TOKEN)
+        if len(text) <= max_chars:
+            return text
+        keep = max(max_chars - len(self._TRUNCATION_MARKER), 0)
+        head = keep * 2 // 3
+        tail = keep - head
+        end = text[len(text) - tail :] if tail > 0 else ""
+        return text[:head] + self._TRUNCATION_MARKER + end
+
+    def _load(self) -> PromptCompressor | None:
+        """Lazily loads LLMLingua-2 when ENABLE_LLMLINGUA is truthy. Returns None otherwise."""
+        if (
+            not self.enable_llmlingua
+            or self._compressor is not None
+            or self._load_failed
+        ):
+            return self._compressor
+        with self._lock:
+            if self._compressor is None and not self._load_failed:
+                try:
+                    os.environ.setdefault("TQDM_DISABLE", "1")
+                    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+
+                    import torch
+                    import tqdm
+                    import transformers
+
+                    tqdm.tqdm.set_lock(threading.RLock())
+                    transformers.utils.logging.disable_progress_bar()
+
+                    from llmlingua import PromptCompressor
+
+                    self._compressor = PromptCompressor(
+                        model_name=self._MODEL_NAME,
+                        use_llmlingua2=True,
+                        device_map="cuda" if torch.cuda.is_available() else "cpu",
+                    )
+                except Exception:
+                    logger.exception("Could not load LLMLingua; using truncation")
+                    self._load_failed = True
+        return self._compressor
+
+
 class Provider:
     """
     A class to manage connections to different types of services (local or cloud) and send queries.
@@ -275,6 +722,8 @@ class Provider:
         """
 
         self.provider = provider
+        self._keep_alive = KEEP_ALIVE
+        self._context = ContextCompressor.from_env(self._summarize)
         self._client: Client | None
         if provider == ProviderType.OLLAMA:
             self.model = model
@@ -287,11 +736,14 @@ class Provider:
             # This is a blocking call that ensures the model is ready for use.
             if not dry_run:
                 try:
+                    # stream=False: a streamed call is a lazy generator and would
+                    # never actually send the request.
                     self._client.generate(
                         model=model,
                         prompt="",
-                        keep_alive=-1,
-                        stream=True,
+                        keep_alive=self._keep_alive,
+                        stream=False,
+                        options={"num_ctx": self._context.context_length},
                     )
                 except HTTPClient.HTTPException as e:
                     raise QueryError(
@@ -349,7 +801,7 @@ class Provider:
                 "", HTTPStatus.SERVICE_UNAVAILABLE, "No client established."
             )
 
-        elif self.provider == ProviderType.OLLAMA:
+        if self.provider == ProviderType.OLLAMA:
             return self._query_ollama(messages, tool_schemas)
         elif self.provider == ProviderType.OPENROUTER:
             return self._query_openrouter(messages, tool_schemas)
@@ -358,9 +810,58 @@ class Provider:
                 "", HTTPStatus.SERVICE_UNAVAILABLE, "Unsupported provider."
             )
 
+    def fit_context(
+        self,
+        messages: list[Message],
+        tool_schemas: list[dict[str, object]],
+        pin_from: int | None = None,
+    ) -> list[Message]:
+        """
+        Makes the conversation fit the context window: first shrinks old tool
+        results, then, if that is not enough, replaces older history with an
+        LLM-written summary (the task statement and a recent tail stay verbatim).
+
+        Call this from the agent loop before `query` and keep the returned list as
+        the working context, so shrunk messages and the summary persist instead of
+        being redone every turn. Neither this nor `query` mutates the input list, so
+        the loop can keep the full transcript separately for display or logging.
+
+        Args:
+            messages (list[Message]): The full conversation so far.
+            tool_schemas (list[dict]): The schemas of the tools available.
+            pin_from (int | None): Messages from this index on are never summarized
+                (typically the start of the current turn).
+
+        Returns:
+            list[Message]: The conversation, shrunk/summarized if needed.
+        """
+        return self._context.fit(messages, tool_schemas, pin_from)
+
     # ==========================
     # Private Query Functions
     # ==========================
+
+    def _summarize(self, instructions: str, text: str) -> str:
+        """One-shot, tool-free chat used by the ContextCompressor to summarize history."""
+        if self._client is None or self.provider != ProviderType.OLLAMA:
+            return ""
+        response = self._client.chat(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": instructions},
+                {"role": "user", "content": text},
+            ],
+            think=False,
+            stream=False,
+            keep_alive=self._keep_alive,
+            options={
+                # Same num_ctx as every other call, or Ollama reloads the model.
+                "num_ctx": self._context.context_length,
+                "num_predict": self._context.summary_tokens,
+                "temperature": 0.2,
+            },
+        )
+        return response.message.content or ""
 
     def _query_ollama(
         self, messages: list[Message], tool_schemas: list[dict[str, object]]
@@ -398,7 +899,8 @@ class Provider:
                 tools=tool_schemas or None,
                 stream=True,
                 think=False,
-                keep_alive=1,
+                keep_alive=self._keep_alive,
+                options={"num_ctx": self._context.context_length},
             )
 
             # Collect the streamed response so it gets fully consumed and ready to be validated and returned.
