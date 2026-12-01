@@ -66,7 +66,6 @@ services:
       - MODE=${MODE:-local}
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - OPENROUTER_MODEL=${OPENROUTER_MODEL:-baidu/ernie-5.5-flash-preview:free}
-      - MAX_TOKENS=${MAX_TOKENS:-16384}
       - CONTEXT_LENGTH=${CONTEXT_LENGTH:-16384}
       - MAX_TOKENS=${MAX_TOKENS:-2048}
       - ENABLE_LLMLINGUA=${ENABLE_LLMLINGUA:-0}
