@@ -96,10 +96,15 @@ Available args for the this files execution are the following:
 * `./runner.sh down`: Stops the containers keeping their volumes and the models pulled to Ollama (if the case)
 * `./runner.sh build`: Simply build all containers without serving the application
 * `./runner.sh export`: Exports the sandbox workspace and pushes its git repo to remote
-
 * `docker volume rm ipsolver_ollama`: Delete the ollama volute in case of a corrupted run
 
 `docker` or `compose` commands can be used have a better view of whats being build/done inside each container
+
+**Mode selection:**
+
+* [no-mode]: Defaults to the value in your `.env` file or `local` if none found.
+* `ollama` or `local`: uses a local container running ollama with a specified model via `OLLAMA_MODEL` env var or `qwen3:1.7b` as default.
+* `openrouter` or `cloud`: uses api calls to openrouter to communicate with a `OPENROUTER_LOCAL` defined in your `.env` or `baidu/ernie-5.5-flash-preview:free` as default.
 
 While in the loop you can prompt the Interface to get an answer back, you can also enter `exit` or `quit` to leave the application caching your session into memory.
 
@@ -161,6 +166,8 @@ OLLAMA_HOST=http://ollama:11434
 OLLAMA_KEEP_ALIVE=1
 OLLAMA_NUM_PARALLEL=1
 OLLAMA_MAX_LOADED_MODELS=1
+
+ENABLE_LLMLINGUA=1
 ```
 
 
