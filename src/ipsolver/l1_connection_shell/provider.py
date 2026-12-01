@@ -60,6 +60,17 @@ KEEP_ALIVE = -1
 
 LOCAL_ALIASES = ["ollama", "local"]
 CLOUD_ALIASES = ["openrouter", "cloud"]
+OPENROUTER_STATUS_HINTS: dict[int, str] = {
+    400: "Bad request",
+    401: "Invalid or missing API key",
+    402: "Insufficient credits",
+    403: "Request blocked (moderation)",
+    404: "Model or endpoint not found, or no provider supports tool use",
+    408: "Request timed out",
+    429: "Rate limited",
+    502: "Model/provider is down or returned an invalid response",
+    503: "No available provider for this model",
+}
 
 
 class ProviderType(enum.Enum):
@@ -1036,7 +1047,9 @@ class Provider:
             return QueryResult(
                 "",
                 response.status_code,
-                self._openrouter_error_text(body, response.text),
+                self._openrouter_error_text(
+                    body, response.text, response.status_code, response.headers
+                ),
                 MessageRole.SYSTEM,
             )
 
@@ -1052,12 +1065,15 @@ class Provider:
         if body.get("error"):
             err = body["error"]
             code = err.get("code") if isinstance(err, dict) else None
-            return QueryResult(
-                "",
+            status = (
                 code
                 if isinstance(code, int) and code >= 400
-                else HTTPStatus.BAD_GATEWAY.value,
-                self._openrouter_error_text(body, ""),
+                else HTTPStatus.BAD_GATEWAY.value
+            )
+            return QueryResult(
+                "",
+                status,
+                self._openrouter_error_text(body, "", status),
                 MessageRole.SYSTEM,
             )
 
@@ -1168,15 +1184,34 @@ class Provider:
         ).hexdigest()[:8]
 
     @staticmethod
-    def _openrouter_error_text(body: Any, fallback: str) -> str:
-        """Extracts a readable error message from an OpenRouter error body."""
+    def _openrouter_error_text(
+        body: Any,
+        fallback: str,
+        status: int = 0,
+        headers: Any = None,
+    ) -> str:
+        """Builds a readable error message from an OpenRouter error response."""
+        detail = ""
+        provider = ""
         if isinstance(body, dict):
             err = body.get("error")
-            if isinstance(err, dict) and err.get("message"):
-                return str(err["message"])
-            if isinstance(err, str):
-                return err
-        return fallback or "Unknown OpenRouter error."
+            if isinstance(err, dict):
+                detail = str(err.get("message") or "")
+                meta = err.get("metadata")
+                if isinstance(meta, dict):
+                    provider = str(meta.get("provider_name") or "")
+            elif isinstance(err, str):
+                detail = err
+        detail = detail or (fallback or "")[:300] or "Unknown OpenRouter error."
+
+        hint = OPENROUTER_STATUS_HINTS.get(status)
+        parts = [f"{hint}: {detail}" if hint else detail]
+        if provider:
+            parts.append(f"(upstream provider: {provider})")
+        retry = headers.get("retry-after") if headers is not None else None
+        if status == 429 and retry:
+            parts.append(f"Retry-After: {retry}")
+        return " ".join(parts)
 
     @staticmethod
     def _wire_messages_openrouter(messages: list[Message]) -> list[dict[str, object]]:
