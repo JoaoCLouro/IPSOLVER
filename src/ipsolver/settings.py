@@ -36,6 +36,8 @@ class Settings(BaseSettings):
     OLLAMA_NUM_PARALLEL: int = Field(default=1, ge=1)
     OLLAMA_MAX_LOADED_MODELS: int = Field(default=1, ge=1)
 
+    ENABLE_LLMLINGUA: bool = False
+
     @field_validator("OLLAMA_LOCAL_URL", "SANDBOX_LOCAL_URL", "OLLAMA_HOST")
     @classmethod
     def check_urls(cls, v: str) -> str:
