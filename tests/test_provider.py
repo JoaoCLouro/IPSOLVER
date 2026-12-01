@@ -7,6 +7,7 @@ uses the real ollama client against local sockets, to check that the except
 clauses match what the library really raises.
 """
 
+import json
 import socket
 import threading
 from collections.abc import Callable, Iterator, Sequence
@@ -554,3 +555,132 @@ def test_real_client_against_a_server_that_hangs_up_gives_503(dropping_server: i
 
     assert result.err is not None
     assert result.err.error_code == 503
+
+
+# ====================================================
+# Cloud Mode / OpenRouter Tests
+# ====================================================
+
+
+class FakeOpenRouterTransport(httpx.BaseTransport):
+    """Fakes HTTP responses for OpenRouter client tests."""
+
+    def __init__(self, handler: Callable[[httpx.Request], httpx.Response]) -> None:
+        self.handler = handler
+        self.requests: list[httpx.Request] = []
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        return self.handler(request)
+
+
+def make_cloud_provider(
+    handler: Callable[[httpx.Request], httpx.Response], monkeypatch: pytest.MonkeyPatch
+) -> tuple[Provider, FakeOpenRouterTransport]:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key-123")
+    transport = FakeOpenRouterTransport(handler)
+    provider = Provider(
+        ProviderType.OPENROUTER, model="anthropic/claude-3.5-sonnet", dry_run=True
+    )
+    provider._client = httpx.Client(
+        base_url="https://openrouter.ai/api/v1",
+        transport=transport,
+        headers={"Authorization": "Bearer test-key-123"},
+    )
+    provider.__dict__["compressor"] = FakeCompressor()
+    return provider, transport
+
+
+def test_cloud_provider_requires_api_key(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    with pytest.raises(Exception) as exc_info:
+        Provider(ProviderType.OPENROUTER, dry_run=False)
+    assert "OPENROUTER_API_KEY is not set" in str(exc_info.value)
+
+
+def test_cloud_query_sends_correct_payload_and_headers(monkeypatch: pytest.MonkeyPatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer test-key-123"
+        data = json.loads(request.content)
+        assert data["model"] == "anthropic/claude-3.5-sonnet"
+        assert len(data["messages"]) == 1
+        assert data["messages"][0]["role"] == "user"
+        assert data["messages"][0]["content"] == "hello cloud"
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {"role": "assistant", "content": "hello back"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            },
+        )
+
+    provider, _ = make_cloud_provider(handler, monkeypatch)
+    result = provider.query([Message(MessageRole.USER, "hello cloud")], [])
+
+    assert result.err is None
+    assert result.result is not None
+    assert result.result.content == "hello back"
+    assert result.prompt_tokens == 10
+    assert result.completion_tokens == 5
+    assert result.finish_reason == "stop"
+
+
+def test_cloud_query_handles_tool_calls(monkeypatch: pytest.MonkeyPatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        data = json.loads(request.content)
+        # Verify tool payload conversion for OpenRouter
+        assert "tools" in data
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "calculator",
+                                        "arguments": '{"x": 2}',
+                                    },
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ],
+                "usage": {"prompt_tokens": 15, "completion_tokens": 8},
+            },
+        )
+
+    provider, _ = make_cloud_provider(handler, monkeypatch)
+    schemas = [{"type": "function", "function": {"name": "calculator"}}]
+    result = provider.query([Message(MessageRole.USER, "calc 2")], schemas)
+
+    assert result.err is None
+    assert result.result is not None
+    assert result.result.tool_calls == (
+        ToolCall(name="calculator", arguments={"x": 2}, id="call_1"),
+    )
+
+
+def test_cloud_query_handles_http_errors(monkeypatch: pytest.MonkeyPatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401, json={"error": {"message": "Invalid API key", "code": 401}}
+        )
+
+    provider, _ = make_cloud_provider(handler, monkeypatch)
+    result = provider.query([Message(MessageRole.USER, "hi")], [])
+
+    assert result.err is not None
+    assert result.err.error_code == 401
+    assert "Invalid API key" in result.err.reason
