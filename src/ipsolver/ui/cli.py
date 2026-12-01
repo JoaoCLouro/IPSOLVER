@@ -4,10 +4,9 @@ import socket
 from datetime import datetime
 from urllib.parse import urlparse
 
-import httpx
-
 logger = logging.getLogger(__name__)
 
+import httpx
 from rich.markup import escape
 from textual import work
 from textual.app import App, ComposeResult
@@ -16,7 +15,12 @@ from textual.theme import Theme
 from textual.widgets import Button, Footer, Input, RichLog, Static
 
 from ipsolver.defaults import OLLAMA_LOCAL_URL, OPENROUTER_URL, SANDBOX_LOCAL_URL
-from ipsolver.l1_connection_shell.provider import Provider, QueryError, SandBox
+from ipsolver.l1_connection_shell.provider import (
+    Provider,
+    ProviderType,
+    QueryError,
+    SandBox,
+)
 from ipsolver.l2_tools.implementations import registry
 from ipsolver.l3_loops.agentloop import AgentLoop
 from ipsolver.l3_loops.session import ConversationSession
@@ -138,6 +142,11 @@ class IPSolver(App):
         self._history_titles: dict[str, str] = {}
         self._history_delete_titles: dict[str, str] = {}
 
+    @property
+    def _cloud(self) -> bool:
+        """True when the MODE env var selects the cloud (OpenRouter) backend."""
+        return os.getenv("MODE", "local").lower() == "cloud"
+
     def compose(self) -> ComposeResult:
         with Horizontal(id="custom_header"):
             yield Static("IPSolver", id="header_title")
@@ -191,7 +200,15 @@ class IPSolver(App):
                 log.write,
                 f"[bold {v['primary']}]System:[/bold {v['primary']}] Initializing Provider and Sandbox...",
             )
-            self.provider = Provider(model=os.getenv("OLLAMA_MODEL", "qwen3:1.7b"))
+            if self._cloud:
+                self.provider = Provider(
+                    ProviderType.OPENROUTER,
+                    model=os.getenv(
+                        "OPENROUTER_MODEL", "baidu/ernie-5.5-flash-preview:free"
+                    ),
+                )
+            else:
+                self.provider = Provider(model=os.getenv("OLLAMA_MODEL", "qwen3:1.7b"))
             self.sandbox = SandBox()
             agent_loop = AgentLoop(
                 client=self.provider, sandbox=self.sandbox, registry=registry
@@ -249,18 +266,11 @@ class IPSolver(App):
 
     @work(thread=True)
     def check_connections(self) -> None:
-        cloud = os.getenv("MODE", "local").lower() == "cloud"
-        llm_ok = self._ping_openrouter() if cloud else self._ping_port(*OLLAMA_HOST)
+        llm_ok = (
+            self._ping_openrouter() if self._cloud else self._ping_port(*OLLAMA_HOST)
+        )
         sandbox_ok = self._ping_port(*SANDBOX_HOST)
         self.app.call_from_thread(self._render_health, llm_ok, sandbox_ok)
-
-    @staticmethod
-    def _ping_openrouter(timeout: float = 2.0) -> bool:
-        url = f"{OPENROUTER_URL.rstrip('/')}/chat/completions"
-        try:
-            return httpx.get(url, timeout=timeout).status_code < 500
-        except httpx.HTTPError:
-            return False
 
     @staticmethod
     def _ping_port(host: str, port: int, timeout: float = 0.5) -> bool:
@@ -270,6 +280,15 @@ class IPSolver(App):
         except OSError:
             return False
 
+    @staticmethod
+    def _ping_openrouter(timeout: float = 2.0) -> bool:
+        """GETs the same endpoint the provider POSTs to; anything below 500 means it answers."""
+        url = f"{OPENROUTER_URL.rstrip('/')}/chat/completions"
+        try:
+            return httpx.get(url, timeout=timeout).status_code < 500
+        except httpx.HTTPError:
+            return False
+
     def _render_health(self, llm_ok: bool, sandbox_ok: bool) -> None:
         v = self.get_css_variables()
 
@@ -277,9 +296,7 @@ class IPSolver(App):
             color = v["success"] if ok else v["error"]
             return f"[bold {color}]●[/bold {color}]"
 
-        label = (
-            "OpenRouter" if os.getenv("MODE", "local").lower() == "cloud" else "Ollama"
-        )
+        label = "OpenRouter" if self._cloud else "Ollama"
         self.query_one("#header_health", Static).update(
             f"[{v['text-muted']}]Health[/]  {dot(llm_ok)} {label}  {dot(sandbox_ok)} Sandbox"
         )
