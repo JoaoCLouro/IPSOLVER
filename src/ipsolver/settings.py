@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import warnings
 from typing import Literal
 from urllib.parse import urlparse
@@ -26,9 +27,9 @@ class Settings(BaseSettings):
     OPENROUTER_MODEL: str = Field(
         default="baidu/ernie-5.5-flash-preview:free", min_length=1
     )
-    MAX_TOKENS: int = Field(default=16384, gt=0)
-    CONTEXT_LENGTH: int = Field(default=16384, gt=0)
-    MAX_RAM: int = Field(default=10, gt=0)
+    MAX_TOKENS: int = Field(default=16384, gt=8192)
+    CONTEXT_LENGTH: int = Field(default=16384, gt=8192)
+    MAX_RAM: int = Field(default=10, ge=10)
 
     OPENROUTER_API_KEY: SecretStr = SecretStr("")
     GIT_AUTHOR_NAME: str = ""
@@ -158,3 +159,12 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"OPENROUTER_MODEL '{self.OPENROUTER_MODEL}' is not available on OpenRouter."
             )
+
+    def export_to_environ(self) -> None:
+        """Write all validated settings (including secrets) into os.environ."""
+        for name, value in self.model_dump().items():
+            if isinstance(value, SecretStr):
+                raw = value.get_secret_value()
+            else:
+                raw = str(value)
+            os.environ[name] = raw

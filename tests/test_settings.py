@@ -79,14 +79,12 @@ def test_token_floor_respects_custom_max_ram(
     monkeypatch: pytest.MonkeyPatch, valid_git_env: None
 ) -> None:
     monkeypatch.setenv("MAX_RAM", "32")
-    monkeypatch.setenv("MAX_TOKENS", "4096")
-    monkeypatch.setenv("CONTEXT_LENGTH", "8192")
+    monkeypatch.setenv("MAX_TOKENS", "9000")
+    monkeypatch.setenv("CONTEXT_LENGTH", "9000")
 
     cfg = Settings(_env_file=None)
-
-    # 32 * 1024 = 32768 overrides the smaller configured token values
-    assert cfg.MAX_TOKENS == 32768
-    assert cfg.CONTEXT_LENGTH == 32768
+    assert cfg.MAX_TOKENS == 32 * 1024
+    assert cfg.CONTEXT_LENGTH == 32 * 1024
 
 
 @pytest.mark.parametrize(
@@ -192,9 +190,9 @@ def test_cloud_mode_with_api_key_loads(
 def test_token_floor_warns_when_overriding(
     monkeypatch: pytest.MonkeyPatch, valid_git_env: None
 ) -> None:
-    monkeypatch.setenv("MAX_TOKENS", "4096")
+    monkeypatch.setenv("MAX_TOKENS", "9000")
 
-    with pytest.warns(UserWarning, match="MAX_TOKENS=4096 is below the floor"):
+    with pytest.warns(UserWarning, match="MAX_TOKENS=9000 is below the floor"):
         Settings(_env_file=None)
 
 

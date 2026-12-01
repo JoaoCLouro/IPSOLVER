@@ -3,7 +3,6 @@ import os.path
 import sys
 from enum import Enum
 
-from ipsolver.defaults import OLLAMA_LOCAL_URL, SANDBOX_LOCAL_URL
 from ipsolver.l1_connection_shell import provider
 from ipsolver.l1_connection_shell.provider import Provider, ProviderType, SandBox
 from ipsolver.l1_connection_shell.sandbox import await_connections
@@ -31,7 +30,8 @@ def main():
     Has the only purpose of calling the service provided in the args.
     """
     try:
-        Settings(_env_file=ENV_PATH)
+        settings = Settings(_env_file=ENV_PATH)
+        settings.export_to_environ()  # Export validated settings to os.environ
     except ValueError as e:
         print(f"Error initializing settings: {e}")
         sys.exit(1)
@@ -63,6 +63,7 @@ def main():
         )
 
     if mode == "harness":
+        settings.verify_model_available()  # Verify the Ollama model on application startup
         no_ui = (
             "--no-ui" in flags
             or "--debug" in flags
@@ -96,17 +97,12 @@ def _run_harness() -> None:
 
     """
 
-    _load_envvars()
-    # print("MODE =", os.getenv("MODE"), "| KEY set:", bool(os.getenv("OPENROUTER_API_KEY")))
-
     if os.getenv("MODE", "local").lower() == "cloud":
-        if not os.getenv("OPENROUTER_API_KEY"):
-            sys.exit("MODE=cloud requires OPENROUTER_API_KEY in your .env")
         ptype = ProviderType.OPENROUTER
         pmodel = os.getenv("OPENROUTER_MODEL", "baidu/ernie-5.5-flash-preview:free")
     else:
         ptype = ProviderType.OLLAMA
-        pmodel = os.getenv("OLLAMA_MODEL", "qwen3:4b")
+        pmodel = os.getenv("OLLAMA_MODEL", "qwen3:1.7b")
 
     agentloop = AgentLoop(
         client=Provider(ptype, model=pmodel),
@@ -114,46 +110,6 @@ def _run_harness() -> None:
         registry=registry,
     )
     repl.run_repl(agentloop)
-
-
-def _load_envvars() -> None:
-    """
-    Load environment variables from the provided configuration file.
-    Path given is already checked to exist before calling this function.
-
-    Arguments:
-        path (Path): The path to the configuration file.
-
-    Returns:
-        None
-    """
-
-    mode_str = os.getenv("MODE", "local").lower()
-
-    if mode_str not in [Mode.LOCAL.value, Mode.CLOUD.value]:
-        mode_str = "local"  # Default to local if invalid mode is provided
-
-    if mode_str == Mode.CLOUD.value and not os.getenv("OPENROUTER_API_KEY"):
-        sys.exit("MODE=cloud requires OPENROUTER_API_KEY in your .env")
-
-    ollama_url = os.getenv("OLLAMA_LOCAL_URL", OLLAMA_LOCAL_URL)
-
-    if ollama_url == "":
-        ollama_url = OLLAMA_LOCAL_URL
-
-    sandbox_url = os.getenv("SANDBOX_LOCAL_URL", SANDBOX_LOCAL_URL)
-
-    if sandbox_url == "":
-        sandbox_url = SANDBOX_LOCAL_URL
-
-    context_length = os.getenv("CONTEXT_LENGTH", "16384")
-    max_tokens = os.getenv("MAX_TOKENS", "8192")
-
-    os.environ["MODE"] = mode_str
-    os.environ["OLLAMA_LOCAL_URL"] = ollama_url
-    os.environ["SANDBOX_LOCAL_URL"] = sandbox_url
-    os.environ["CONTEXT_LENGTH"] = str(context_length)
-    os.environ["MAX_TOKENS"] = str(max_tokens if int(max_tokens) >= 8192 else 8192)
 
 
 if __name__ == "__main__":
