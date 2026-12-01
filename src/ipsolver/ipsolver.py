@@ -99,13 +99,12 @@ def _run_harness() -> None:
     _load_envvars()
     # print("MODE =", os.getenv("MODE"), "| KEY set:", bool(os.getenv("OPENROUTER_API_KEY")))
 
-    if os.getenv("MODE", "local").lower() == "local":
-        ptype = ProviderType.OLLAMA
-        pmodel = os.getenv("OLLAMA_MODEL", "qwen3:4b")
-    elif os.getenv("MODE", "local").lower() == "cloud":
+    if os.getenv("MODE", "local").lower() == "cloud":
+        if not os.getenv("OPENROUTER_API_KEY"):
+            sys.exit("MODE=cloud requires OPENROUTER_API_KEY in your .env")
         ptype = ProviderType.OPENROUTER
         pmodel = os.getenv("OPENROUTER_MODEL", "baidu/ernie-5.5-flash-preview:free")
-    else:  # .env is badly configured => default is ollama
+    else:
         ptype = ProviderType.OLLAMA
         pmodel = os.getenv("OLLAMA_MODEL", "qwen3:4b")
 

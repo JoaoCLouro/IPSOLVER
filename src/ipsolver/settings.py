@@ -1,18 +1,27 @@
 from __future__ import annotations
 
 import warnings
+from typing import Literal
 from urllib.parse import urlparse
 
+import httpx
 from ollama import Client as OllamaClient
-from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+HTTP_TIMEOUT = 10.0
 
 
 class Settings(BaseSettings):
     """
     Application configuration loaded and validated from environment variables.
+
+    Construction is offline-only. Call `verify_model_available()` once at
+    application startup to check the selected backend over the network.
     """
 
+    MODE: Literal["local", "cloud"] = "local"
     OLLAMA_MODEL: str = Field(default="qwen3:1.7b", min_length=1)
     OPENROUTER_MODEL: str = Field(
         default="baidu/ernie-5.5-flash-preview:free", min_length=1
@@ -36,7 +45,17 @@ class Settings(BaseSettings):
     OLLAMA_NUM_PARALLEL: int = Field(default=1, ge=1)
     OLLAMA_MAX_LOADED_MODELS: int = Field(default=1, ge=1)
 
-    ENABLE_LLMLINGUA: bool = False
+    ENABLE_LLMLINGUA: int = Field(default=0, ge=0, le=1)
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # ------------------------------------------------------------------
+    # Offline validation (runs on construction)
+    # ------------------------------------------------------------------
 
     @field_validator("OLLAMA_LOCAL_URL", "SANDBOX_LOCAL_URL", "OLLAMA_HOST")
     @classmethod
@@ -46,49 +65,96 @@ class Settings(BaseSettings):
             raise ValueError(f"Invalid HTTP(S) URL: {v}")
         return v
 
-    @field_validator(
-        "GIT_AUTHOR_NAME",
-        "GIT_AUTHOR_EMAIL",
-        "GIT_COMMITTER_NAME",
-        "GIT_COMMITTER_EMAIL",
-    )
-    @classmethod
-    def warn_missing_git_credentials(cls, v: str, info: ValidationInfo) -> str:
-        if not v.strip():
-            warnings.warn(
-                f"{info.field_name} is not set in environment variables.",
-                UserWarning,
-                stacklevel=2,
-            )
-        return v
+    @model_validator(mode="after")
+    def warn_missing_git_credentials(self) -> Settings:
+        # A field validator would never run here: defaults are not validated,
+        # so an unset variable would silently skip the warning.
+        for name in (
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+        ):
+            if not getattr(self, name).strip():
+                warnings.warn(
+                    f"{name} is not set in environment variables.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+        return self
+
+    @model_validator(mode="after")
+    def require_cloud_credentials(self) -> Settings:
+        if (
+            self.MODE == "cloud"
+            and not self.OPENROUTER_API_KEY.get_secret_value().strip()
+        ):
+            raise ValueError("OPENROUTER_API_KEY must be set when MODE is 'cloud'.")
+        return self
 
     @model_validator(mode="after")
     def enforce_min_token_floor(self) -> Settings:
-        # Runs after all fields (including MAX_RAM) are validated
+        # Runs after all fields (including MAX_RAM) are validated.
         min_floor = self.MAX_RAM * 1024
-        object.__setattr__(self, "MAX_TOKENS", max(self.MAX_TOKENS, min_floor))
-        object.__setattr__(self, "CONTEXT_LENGTH", max(self.CONTEXT_LENGTH, min_floor))
+        if self.MAX_TOKENS < min_floor:
+            warnings.warn(
+                f"MAX_TOKENS={self.MAX_TOKENS} is below the floor of {min_floor}; raising it.",
+                UserWarning,
+                stacklevel=2,
+            )
+            self.MAX_TOKENS = min_floor
+        if self.CONTEXT_LENGTH < min_floor:
+            warnings.warn(
+                f"CONTEXT_LENGTH={self.CONTEXT_LENGTH} is below the floor of {min_floor}; raising it.",
+                UserWarning,
+                stacklevel=2,
+            )
+            self.CONTEXT_LENGTH = min_floor
         return self
 
+    # ------------------------------------------------------------------
+    # Online verification (call explicitly at startup)
+    # ------------------------------------------------------------------
+
+    def verify_model_available(self) -> None:
+        """Check only the backend selected by MODE."""
+        if self.MODE == "local":
+            self.verify_ollama_model()
+        else:
+            self.verify_openrouter_model()
+
     def verify_ollama_model(self) -> None:
-        """
-        Verify at runtime that OLLAMA_MODEL is available on the configured Ollama host.
-        Call this during application startup rather than config initialization.
-        """
-        client: OllamaClient = OllamaClient(host=self.OLLAMA_LOCAL_URL)
+        client = OllamaClient(host=self.OLLAMA_LOCAL_URL)
         try:
-            available_models = [m.model for m in client.list().models]
+            available = {m.model for m in client.list().models}
         finally:
             client.close()
 
-        if self.OLLAMA_MODEL not in available_models:
+        # Ollama lists untagged models as ":latest".
+        wanted = (
+            self.OLLAMA_MODEL
+            if ":" in self.OLLAMA_MODEL
+            else f"{self.OLLAMA_MODEL}:latest"
+        )
+        if wanted not in available:
             raise ValueError(
                 f"OLLAMA_MODEL '{self.OLLAMA_MODEL}' is not available at "
-                f"{self.OLLAMA_LOCAL_URL}. Available models: {available_models}"
+                f"{self.OLLAMA_LOCAL_URL}. Available models: {sorted(m for m in available if m)}"
             )
 
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        extra="ignore",
-    )
+    def verify_openrouter_model(self) -> None:
+        try:
+            resp = httpx.get(OPENROUTER_MODELS_URL, timeout=HTTP_TIMEOUT)
+            resp.raise_for_status()
+            payload = resp.json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise ValueError(
+                f"Failed to fetch available models from OpenRouter: {e}"
+            ) from e
+
+        # Response shape: {"data": [{"id": "vendor/model", ...}, ...]}
+        available = {m.get("id") for m in payload.get("data", [])}
+        if self.OPENROUTER_MODEL not in available:
+            raise ValueError(
+                f"OPENROUTER_MODEL '{self.OPENROUTER_MODEL}' is not available on OpenRouter."
+            )
