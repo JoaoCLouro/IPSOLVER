@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     MAX_RAM: int = Field(default=10, ge=10)
 
     OPENROUTER_API_KEY: SecretStr = SecretStr("")
+    OPENROUTER_FALLBACK_MODELS: str = Field(default="")
     GIT_AUTHOR_NAME: str = ""
     GIT_AUTHOR_EMAIL: str = ""
     GIT_COMMITTER_NAME: str = ""
@@ -159,6 +160,11 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"OPENROUTER_MODEL '{self.OPENROUTER_MODEL}' is not available on OpenRouter."
             )
+        for fallback in self.OPENROUTER_FALLBACK_MODELS.split(","):
+            if fallback and fallback != "" and fallback not in available:
+                raise ValueError(
+                    f"OPENROUTER_FALLBACK_MODELS '{fallback}' is not available on OpenRouter."
+                )
 
     def export_to_environ(self) -> None:
         """Write all validated settings (including secrets) into os.environ."""
