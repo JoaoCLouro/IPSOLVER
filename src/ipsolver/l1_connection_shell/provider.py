@@ -1044,7 +1044,6 @@ class Provider:
             "model": self.model,
             "messages": wire_messages,
             "stream": False,
-            "reasoning": {"effort": "low"},
         }
         if tool_schemas:
             payload["tools"] = tool_schemas
