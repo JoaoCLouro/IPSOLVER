@@ -115,9 +115,9 @@ class AgentLoop:
                 messages, schemas, turn_start, history_src
             )
             response = self.client.query(messages, schemas).unwrap_or_else(
-                lambda _: Message(
+                lambda err: Message(
                     role=MessageRole.SYSTEM,
-                    content="Error: Unable to generate a response.",
+                    content=f"Error ({err.error_code}): {err.reason}",
                     finish_reason="error",
                 )
             )
@@ -143,9 +143,9 @@ class AgentLoop:
         logger.debug("iteration limit reached, requesting a final answer")
         messages, turn_start = self._fit_context(messages, [], turn_start, history_src)
         return self.client.query(messages, []).unwrap_or_else(
-            lambda _: Message(
+            lambda err: Message(
                 role=MessageRole.SYSTEM,
-                content=f"Error: no final answer after {self.max_iterations} rounds.",
+                content=f"Error after {self.max_iterations} rounds ({err.error_code}): {err.reason}",
                 finish_reason="error",
             )
         )
