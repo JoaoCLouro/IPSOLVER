@@ -9,7 +9,7 @@ import math
 import os
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
@@ -735,6 +735,7 @@ class Provider:
         provider: ProviderType = ProviderType.OLLAMA,
         model: str = os.getenv("OLLAMA_MODEL", "qwen3:1.7b"),
         dry_run: bool = False,
+        fallback_models: Sequence[str] | None = None,
     ):
         """
         Initializes the Provider with the specified connection type.
@@ -743,9 +744,11 @@ class Provider:
             provider (ProviderType): Type of provider in use (OLLAMA, OPENROUTER).
             model (str): The model to use for the connection.
             dry_run (bool): If True, does not establish a connection (used for testing).
+            fallback_models (Sequence[str] | None): Optional ordered backup models for OpenRouter.
         """
 
         self.provider = provider
+        self.fallback_models: list[str] = []
         self._keep_alive = KEEP_ALIVE
         self._context = ContextCompressor.from_env(self._summarize)
         self._client: Client | httpx.Client | None
@@ -819,11 +822,62 @@ class Provider:
                         HTTPStatus.NOT_FOUND.value,
                         f"OpenRouter model '{model}' is unavailable or does not support tools.{hint}",
                     )
+                self.fallback_models = self._resolve_openrouter_fallbacks(
+                    key, fallback_models
+                )
+                if self.fallback_models:
+                    logger.info(
+                        "Configured OpenRouter fallback models for '%s': %s",
+                        self.model,
+                        ", ".join(self.fallback_models),
+                    )
                 self._client = httpx.Client(
                     base_url=OPENROUTER_URL,
                     headers={"Authorization": f"Bearer {key}"},
                     timeout=httpx.Timeout(120.0, connect=30.0),
                 )
+
+    def _resolve_openrouter_fallbacks(
+        self, api_key: str, fallback_models: Sequence[str] | None
+    ) -> list[str]:
+        """Builds up to 2 validated backup models (OpenRouter caps `models` at 3 total)."""
+        if fallback_models is not None:
+            candidates = [m.strip() for m in fallback_models if m and m.strip()]
+        else:
+            env_val = os.getenv("OPENROUTER_FALLBACK_MODELS", "").strip()
+            candidates = [m.strip() for m in env_val.split(",") if m.strip()]
+
+        resolved: list[str] = []
+        for candidate in candidates:
+            if candidate == self.model or candidate in resolved:
+                continue
+            if validate_openrouter_model(candidate, api_key=api_key):
+                resolved.append(candidate)
+            else:
+                logger.warning(
+                    "Skipping invalid or non-tool OpenRouter fallback model '%s'",
+                    candidate,
+                )
+            if len(resolved) >= 2:
+                return resolved
+
+        # Auto-populate free tool-capable backups when running on a :free primary model
+        if not candidates and (
+            self.model.endswith(":free") or self.model == "openrouter/free"
+        ):
+            for free_model in get_free_openrouter_models(api_key=api_key):
+                if free_model != self.model and free_model not in resolved:
+                    resolved.append(free_model)
+                if len(resolved) >= 2:
+                    break
+            if (
+                len(resolved) < 2
+                and self.model != "openrouter/free"
+                and "openrouter/free" not in resolved
+            ):
+                resolved.append("openrouter/free")
+
+        return resolved[:2]
 
     # ==========================
     # Public Query Functions
@@ -1040,19 +1094,26 @@ class Provider:
             [self._short_hash(m) for m in wire_messages],
         )
 
-        payload: dict[str, object] = {
-            "model": self.model,
-            "messages": wire_messages,
-            "stream": False,
-        }
-        if tool_schemas:
-            payload["tools"] = tool_schemas
-            payload["provider"] = {"require_parameters": True}
-
+        # OpenRouter accepts up to 3 models in priority order: [primary, fallback1, fallback2]
+        chain = [self.model, *self.fallback_models][:3]
         max_retries = 3
         last_error: QueryResult | None = None
 
         for attempt in range(max_retries + 1):
+            if attempt > 0 and len(chain) > 1:
+                chain = chain[1:] + chain[:1]
+
+            payload: dict[str, object] = {
+                "model": chain[0],
+                "messages": wire_messages,
+                "stream": False,
+            }
+            if len(chain) > 1:
+                payload["models"] = chain
+            if tool_schemas:
+                payload["tools"] = tool_schemas
+                payload["provider"] = {"require_parameters": True}
+
             try:
                 response = client.post("/chat/completions", json=payload)
             except httpx.TimeoutException:
