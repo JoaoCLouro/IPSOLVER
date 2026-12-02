@@ -825,12 +825,6 @@ class Provider:
                 self.fallback_models = self._resolve_openrouter_fallbacks(
                     key, fallback_models
                 )
-                if self.fallback_models:
-                    logger.info(
-                        "Configured OpenRouter fallback models for '%s': %s",
-                        self.model,
-                        ", ".join(self.fallback_models),
-                    )
                 self._client = httpx.Client(
                     base_url=OPENROUTER_URL,
                     headers={"Authorization": f"Bearer {key}"},
@@ -840,44 +834,35 @@ class Provider:
     def _resolve_openrouter_fallbacks(
         self, api_key: str, fallback_models: Sequence[str] | None
     ) -> list[str]:
-        """Builds up to 2 validated backup models (OpenRouter caps `models` at 3 total)."""
+        """Builds up to 2 backup models for OpenRouter's native `models` failover array."""
         if fallback_models is not None:
             candidates = [m.strip() for m in fallback_models if m and m.strip()]
         else:
             env_val = os.getenv("OPENROUTER_FALLBACK_MODELS", "").strip()
             candidates = [m.strip() for m in env_val.split(",") if m.strip()]
 
-        resolved: list[str] = []
-        for candidate in candidates:
-            if candidate == self.model or candidate in resolved:
-                continue
-            if validate_openrouter_model(candidate, api_key=api_key):
-                resolved.append(candidate)
-            else:
-                logger.warning(
-                    "Skipping invalid or non-tool OpenRouter fallback model '%s'",
-                    candidate,
-                )
-            if len(resolved) >= 2:
-                return resolved
-
-        # Auto-populate free tool-capable backups when running on a :free primary model
-        if not candidates and (
-            self.model.endswith(":free") or self.model == "openrouter/free"
-        ):
-            for free_model in get_free_openrouter_models(api_key=api_key):
-                if free_model != self.model and free_model not in resolved:
-                    resolved.append(free_model)
+        if candidates:
+            resolved: list[str] = []
+            for candidate in candidates:
+                if candidate == self.model or candidate in resolved:
+                    continue
+                if validate_openrouter_model(candidate, api_key=api_key):
+                    resolved.append(candidate)
+                else:
+                    logger.warning(
+                        "Skipping invalid or non-tool OpenRouter fallback model '%s'",
+                        candidate,
+                    )
                 if len(resolved) >= 2:
                     break
-            if (
-                len(resolved) < 2
-                and self.model != "openrouter/free"
-                and "openrouter/free" not in resolved
-            ):
-                resolved.append("openrouter/free")
+            return resolved
 
-        return resolved[:2]
+        # Zero-latency default for :free models: let OpenRouter's free router pick a
+        # healthy tool-capable endpoint server-side without an extra /models request.
+        if self.model.endswith(":free") and self.model != "openrouter/free":
+            return ["openrouter/free"]
+
+        return []
 
     # ==========================
     # Public Query Functions
@@ -1094,15 +1079,12 @@ class Provider:
             [self._short_hash(m) for m in wire_messages],
         )
 
-        # OpenRouter accepts up to 3 models in priority order: [primary, fallback1, fallback2]
+        # OpenRouter handles failover across `models` server-side within a single request.
         chain = [self.model, *self.fallback_models][:3]
-        max_retries = 3
+        max_retries = 2
         last_error: QueryResult | None = None
 
         for attempt in range(max_retries + 1):
-            if attempt > 0 and len(chain) > 1:
-                chain = chain[1:] + chain[:1]
-
             payload: dict[str, object] = {
                 "model": chain[0],
                 "messages": wire_messages,
@@ -1162,7 +1144,12 @@ class Provider:
                     "Model returned empty content and no tool calls.",
                     MessageRole.SYSTEM,
                 )
+                # If the model returns an empty response, we should try again.
                 if attempt < max_retries:
+                    # Server-side `models` failover does not trigger on 200 OK empty
+                    # completions, so rotate the chain manually on the next attempt.
+                    if len(chain) > 1:
+                        chain = chain[1:] + chain[:1]
                     time.sleep(self._openrouter_retry_delay(attempt, response.headers))
                     continue
                 return last_error
