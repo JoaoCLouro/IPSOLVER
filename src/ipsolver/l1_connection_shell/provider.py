@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from http import HTTPStatus
@@ -104,6 +105,7 @@ class ToolCall:
     Attributes:
         name (str): The name of the tool.
         arguments (dict[str, object]): The arguments for the tool call.
+        id (str): Tool call ID used by OpenAI/OpenRouter tool responses.
     """
 
     name: str
@@ -120,6 +122,7 @@ class Message:
         role (MessageRole): The role of the message sender.
         tool_calls (tuple[ToolCall, ...]): A tuple of tool calls associated with the message.
         tool_name (str | None): The name of the tool associated with the message, if any.
+        tool_call_id (str): The tool call ID on SANDBOX tool result messages, if any.
         compressed (bool): True once the content was shrunk by the ContextCompressor, so it is never shrunk twice.
         summary (bool): True if this message stands in for older messages that were summarized away.
 
@@ -171,6 +174,7 @@ class Message:
         content: str,
         tool_calls: tuple[ToolCall, ...] = (),
         tool_name: str | None = None,
+        tool_call_id: str = "",
         finish_reason: str = "",
         compressed: bool = False,
         summary: bool = False,
@@ -182,6 +186,9 @@ class Message:
         )
         self.tool_name: str | None = (
             tool_name  # on SANDBOX messages carrying a tool result
+        )
+        self.tool_call_id: str = (
+            tool_call_id  # on SANDBOX messages carrying a tool result
         )
         self.finish_reason: str = (
             finish_reason  # on the model's final response; "" means not finished yet
@@ -198,6 +205,7 @@ class Message:
             content=content,
             tool_calls=self.tool_calls,
             tool_name=self.tool_name,
+            tool_call_id=self.tool_call_id,
             finish_reason=self.finish_reason,
             compressed=compressed,
             summary=self.summary,
@@ -720,6 +728,8 @@ class Provider:
         destroy() -> None: Closes the connection and cleans up resources.
     """
 
+    _RETRYABLE_STATUSES: ClassVar[frozenset[int]] = frozenset({429, 502, 503, 504})
+
     def __init__(
         self,
         provider: ProviderType = ProviderType.OLLAMA,
@@ -1034,50 +1044,83 @@ class Provider:
             "model": self.model,
             "messages": wire_messages,
             "stream": False,
+            "reasoning": {"effort": "low"},
         }
         if tool_schemas:
             payload["tools"] = tool_schemas
+            payload["provider"] = {"require_parameters": True}
 
-        try:
-            response = client.post("/chat/completions", json=payload)
-        except httpx.TimeoutException:
+        max_retries = 3
+        last_error: QueryResult | None = None
+
+        for attempt in range(max_retries + 1):
+            try:
+                response = client.post("/chat/completions", json=payload)
+            except httpx.TimeoutException:
+                last_error = QueryResult(
+                    "",
+                    HTTPStatus.GATEWAY_TIMEOUT.value,
+                    "OpenRouter timed out.",
+                    MessageRole.SYSTEM,
+                )
+                if attempt < max_retries:
+                    time.sleep(self._openrouter_retry_delay(attempt, None))
+                    continue
+                return last_error
+            except httpx.TransportError as e:
+                return QueryResult(
+                    "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
+                )
+
+            parsed = self._parse_openrouter_response(response)
+            if isinstance(parsed, QueryResult):
+                if (
+                    parsed.err is not None
+                    and parsed.err.error_code in self._RETRYABLE_STATUSES
+                    and attempt < max_retries
+                ):
+                    time.sleep(self._openrouter_retry_delay(attempt, response.headers))
+                    continue
+                return parsed
+
+            choice, usage = parsed
+            message = choice.get("message") or {}
+            content = message.get("content") or ""
+            tool_calls = tuple(
+                ToolCall(
+                    (tc.get("function") or {}).get("name", ""),
+                    self._parse_tool_args((tc.get("function") or {}).get("arguments")),
+                    id=tc.get("id") or "",
+                )
+                for tc in (message.get("tool_calls") or ())
+            )
+
+            if not content.strip() and not tool_calls:
+                last_error = QueryResult(
+                    "",
+                    HTTPStatus.BAD_GATEWAY.value,
+                    "Model returned empty content and no tool calls.",
+                    MessageRole.SYSTEM,
+                )
+                if attempt < max_retries:
+                    time.sleep(self._openrouter_retry_delay(attempt, response.headers))
+                    continue
+                return last_error
+
             return QueryResult(
+                content,
+                HTTPStatus.OK.value,
                 "",
-                HTTPStatus.GATEWAY_TIMEOUT.value,
-                "OpenRouter timed out.",
-                MessageRole.SYSTEM,
-            )
-        except httpx.TransportError as e:
-            return QueryResult(
-                "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
+                MessageRole.HARNESS,
+                tool_calls=tool_calls,
+                thinking=message.get("reasoning") or None,
+                prompt_tokens=usage.get("prompt_tokens") or 0,
+                completion_tokens=usage.get("completion_tokens") or 0,
+                finish_reason=choice.get("finish_reason") or "unknown",
             )
 
-        parsed = self._parse_openrouter_response(response)
-        if isinstance(parsed, QueryResult):
-            return parsed
-
-        choice, usage = parsed
-        message = choice.get("message") or {}
-        tool_calls = tuple(
-            ToolCall(
-                (tc.get("function") or {}).get("name", ""),
-                self._parse_tool_args((tc.get("function") or {}).get("arguments")),
-                id=tc.get("id") or "",
-            )
-            for tc in (message.get("tool_calls") or ())
-        )
-
-        return QueryResult(
-            message.get("content") or "",
-            HTTPStatus.OK.value,
-            "",
-            MessageRole.HARNESS,
-            tool_calls=tool_calls,
-            thinking=message.get("reasoning") or None,
-            prompt_tokens=usage.get("prompt_tokens") or 0,
-            completion_tokens=usage.get("completion_tokens") or 0,
-            finish_reason=choice.get("finish_reason") or "unknown",
-        )
+        assert last_error is not None
+        return last_error
 
     # ==================
     # Cleanup Functions
@@ -1096,6 +1139,34 @@ class Provider:
     # =======================
     # Static Helper Functions
     # =======================
+
+    @staticmethod
+    def _openrouter_retry_delay(attempt: int, headers: httpx.Headers | None) -> float:
+        """Computes backoff seconds from Retry-After, X-RateLimit-Reset, or exponential backoff."""
+        if headers is not None:
+            retry_after = headers.get("retry-after")
+            if retry_after:
+                try:
+                    # Retry-After can be a number of seconds or a HTTP date.
+                    # We only handle the seconds case here.
+                    delay = float(retry_after)
+                    if delay > 0:
+                        # Limit the delay to a maximum of 30 seconds to avoid excessively long waits.
+                        return min(delay, 30.0)
+                except ValueError:
+                    pass
+            # X-RateLimit-Reset is a timestamp in milliseconds when the rate limit resets.
+            reset_ms = headers.get("x-ratelimit-reset")
+            if reset_ms:
+                try:
+                    # Convert milliseconds to seconds and calculate the delay until the reset time.
+                    delay = (float(reset_ms) / 1000.0) - time.time()
+                    if delay > 0:
+                        return min(delay, 30.0)
+                except ValueError:
+                    pass
+        # Exponential backoff with a maximum of 15 seconds.
+        return min(1.5 * (2**attempt), 15.0)
 
     @staticmethod
     def _parse_tool_args(raw_args: Any) -> dict[str, object]:
@@ -1281,14 +1352,19 @@ class Provider:
                     {"role": role, "content": msg.content or None, "tool_calls": calls}
                 )
             elif role == "tool":
-                call_id = ""
-                for k, (name, cid) in enumerate(pending):
-                    if name == msg.tool_name:
-                        call_id = cid
-                        del pending[k]
-                        break
+                call_id = msg.tool_call_id
+                if not call_id:
+                    for k, (name, cid) in enumerate(pending):
+                        if name == msg.tool_name:
+                            call_id = cid
+                            del pending[k]
+                            break
                 wire_messages.append(
-                    {"role": "tool", "tool_call_id": call_id, "content": msg.content}
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": msg.content or "(no output)",
+                    }
                 )
             else:
                 wire_messages.append({"role": role, "content": msg.content})
