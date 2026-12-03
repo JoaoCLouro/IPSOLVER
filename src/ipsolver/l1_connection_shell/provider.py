@@ -389,6 +389,7 @@ class ContextCompressor:
 
     @classmethod
     def from_env(cls, summarizer: Summarizer | None = None) -> ContextCompressor:
+        """Create a ContextCompressor instance from environment variables."""
         context_length = _env_int("CONTEXT_LENGTH", DEFAULT_CONTEXT_LENGTH)
         max_tokens = _env_int("MAX_TOKENS", context_length // 4)
         enable_llmlingua = _env_bool("ENABLE_LLMLINGUA", False)
@@ -485,6 +486,9 @@ class ContextCompressor:
         budget: int,
         pin_from: int | None = None,
     ) -> list[Message]:
+        """
+        Summarize the history of messages to fit within the given budget.
+        """
         costs = [c + o for c, o in zip(counts, overheads, strict=True)]
         head_end = self._head_end(messages)
         cut = self._tail_start(messages, costs, head_end, budget, pin_from)

@@ -1,6 +1,7 @@
 import errno
 import json
 import os
+import shutil
 import subprocess
 import tomllib
 import xml.etree.ElementTree as ET
@@ -286,6 +287,24 @@ def test_write_project_test_uses_discoverable_names_and_preserves_edits(
     assert (workspace / "store" / destination).read_text() == "first\n"
 
 
+def test_write_project_test_overwrites_existing_test_when_requested(workspace):
+    args = {
+        "language": "python",
+        "name": "calculator",
+        "content": "first\n",
+    }
+    dispatch(registry, "write_project_test", args)
+
+    status, result = dispatch(
+        registry,
+        "write_project_test",
+        {**args, "content": "second\n", "overwrite": True},
+    )
+    assert status == HTTPStatus.OK, result
+    assert "Updated: tests/test_calculator.py" in result
+    assert (workspace / "tests/test_calculator.py").read_text() == "second\n"
+
+
 def test_write_project_test_rejects_paths_in_test_name(workspace):
     status, _ = dispatch(
         registry,
@@ -379,8 +398,6 @@ def test_run_test_executes_real_python_unittest_and_reports_pass_and_fail(worksp
     assert "Status: PASSED" in output
     assert "Ran 1 test" in output
 
-    import shutil
-
     (workspace / "tests/test_math_ops.py").unlink()
     shutil.rmtree(workspace / "tests/__pycache__", ignore_errors=True)
     dispatch(
@@ -425,13 +442,13 @@ def test_run_test_executes_real_python_unittest_and_reports_pass_and_fail(worksp
             "python",
             "calculator",
             "calculator",
-            ["python3", "-m", "unittest", "tests/test_calculator.py"],
+            ["python3", "-B", "-m", "unittest", "tests/test_calculator.py"],
         ),
         (
             "python",
             "calculator",
             "test_calculator",
-            ["python3", "-m", "unittest", "tests/test_calculator.py"],
+            ["python3", "-B", "-m", "unittest", "tests/test_calculator.py"],
         ),
         (
             "javascript",
@@ -472,7 +489,7 @@ def test_run_test_builds_expected_command_for_each_language(
     ("language", "expected_cmd"),
     [
         ("java", ["mvn", "-B", "test"]),
-        ("python", ["python3", "-m", "unittest", "discover", "-s", "tests"]),
+        ("python", ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]),
         ("javascript", ["node", "--test"]),
     ],
 )

@@ -17,6 +17,9 @@ from .files import _resolve_safe_path
 
 _TEMPLATES = Path(__file__).with_name("project_templates")
 _TEST_TIMEOUT_SECONDS = 60
+_IGNORED_TEMPLATE_PARTS = frozenset(
+    {"__pycache__", "target", "node_modules", ".pytest_cache"}
+)
 
 
 class ProjectLanguage(StrEnum):
@@ -92,8 +95,10 @@ def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str | byte
     files: dict[str, str | bytes] = {}
     for template in sorted(directory.rglob("*")):
         relative = template.relative_to(directory)
-        # Installing the harness can leave bytecode alongside the Python starter.
-        if "__pycache__" in relative.parts or template.suffix in (".pyc", ".pyo"):
+        # Installing or testing templates locally can leave cache/build directories alongside starters.
+        if not _IGNORED_TEMPLATE_PARTS.isdisjoint(
+            relative.parts
+        ) or template.suffix in (".pyc", ".pyo"):
             continue
 
         # Only copy regular files, not directories, symlinks or bytecode.
@@ -324,14 +329,14 @@ def run_test(
         if lang is ProjectLanguage.JAVA:
             cmd = ["mvn", "-B", "test", f"-Dtest=com.example.{class_name}"]
         elif lang is ProjectLanguage.PYTHON:
-            cmd = ["python3", "-m", "unittest", destination]
+            cmd = ["python3", "-B", "-m", "unittest", destination]
         else:
             cmd = ["node", "--test", destination]
     else:
         if lang is ProjectLanguage.JAVA:
             cmd = ["mvn", "-B", "test"]
         elif lang is ProjectLanguage.PYTHON:
-            cmd = ["python3", "-m", "unittest", "discover", "-s", "tests"]
+            cmd = ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]
         else:
             cmd = ["node", "--test"]
 
