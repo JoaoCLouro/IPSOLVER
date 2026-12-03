@@ -348,9 +348,6 @@ class ContextCompressor:
            truncating the front of the prompt.
     The heavy model is loaded lazily, only when the cheap estimate says the
     conversation might not fit.
-
-    Assumptions: CONTEXT_LENGTH is the context size handed to Ollama (num_ctx) and
-    MAX_TOKENS is the output cap, reserved out of that window (at most a quarter).
     """
 
     # Deliberately pessimistic (code/JSON run ~2 chars per token) so the cheap
