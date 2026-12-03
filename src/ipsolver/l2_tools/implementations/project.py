@@ -1,7 +1,8 @@
-"""Generate project files in the sandbox from the bundled starter templates."""
+"""Generate and test project files in the sandbox from the bundled starter templates."""
 
 import keyword
 import re
+import subprocess
 from enum import StrEnum
 from pathlib import Path
 from textwrap import indent
@@ -15,6 +16,7 @@ from ._registry import registry
 from .files import _resolve_safe_path
 
 _TEMPLATES = Path(__file__).with_name("project_templates")
+_TEST_TIMEOUT_SECONDS = 60
 
 
 class ProjectLanguage(StrEnum):
@@ -33,6 +35,37 @@ def _project_language(language: str) -> ProjectLanguage:
         raise ValueError(
             f"Choose a project language: {', '.join(ProjectLanguage)}."
         ) from None
+
+
+def _validate_test_subject(name: str) -> str:
+    cleaned = name.strip()
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)*", cleaned):
+        raise ValueError(
+            "Use a test subject containing letters, digits and optional underscores."
+        )
+    return cleaned
+
+
+def _java_test_class_name(subject: str) -> str:
+    """Convert 'shopping_cart' or 'ShoppingCartTest' into 'ShoppingCartTest'."""
+    if subject.endswith("Test") and "_" not in subject and subject[0].isupper():
+        return subject
+    base = subject.removesuffix("_test")
+    return "".join(part[0].upper() + part[1:] for part in base.split("_")) + "Test"
+
+
+def _test_relative_path(language: ProjectLanguage, subject: str) -> tuple[str, str]:
+    """Return (relative_test_path, java_class_name_or_empty) for a validated subject."""
+    if language is ProjectLanguage.JAVA:
+        class_name = _java_test_class_name(subject)
+        return f"src/test/java/com/example/{class_name}.java", class_name
+    if language is ProjectLanguage.PYTHON:
+        stem = (
+            subject[5:] if subject.startswith("test_") and len(subject) > 5 else subject
+        )
+        return f"tests/test_{stem}.py", ""
+    stem = subject[:-5] if subject.endswith("_test") and len(subject) > 5 else subject
+    return f"test/{stem}.test.js", ""
 
 
 def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str | bytes]:
@@ -63,57 +96,70 @@ def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str | byte
         if "__pycache__" in relative.parts or template.suffix in (".pyc", ".pyo"):
             continue
 
-        # Only copy regular files, not directories, symlinks or bytecode. The template may contain symlinks to
-        # other files in the template directory, but we don't want to follow those links when creating
-        # the project files.
+        # Only copy regular files, not directories, symlinks or bytecode.
         if template.is_file(follow_symlinks=False):
             destination = relative.as_posix().replace("__module__", module)
-            # Read the template file as bytes and decode it to a string, replacing the placeholder with the project name.
             raw = template.read_bytes()
             try:
-                # Decode the bytes to a string and replace the placeholder with the project name.
                 files[destination] = raw.decode("utf-8").replace(
                     "__PROJECT_NAME__", name
                 )
             except UnicodeDecodeError:
-                # If the file is not valid UTF-8, ignore it for safety reasons.
                 continue
     return files
 
 
-def _create_missing(root: Path, files: dict[str, str | bytes]) -> str:
+def _create_missing(
+    root: Path, files: dict[str, str | bytes], *, overwrite: bool = False
+) -> str:
     """
-    Create missing files in the specified root directory, preserving existing files and reporting which were kept.
-    Used by setup_project and write_project_test to create project files and tests, respectively.
+    Create project files in the specified root directory, preserving existing files
+    unless `overwrite=True` and reporting which were created, updated, or kept.
     """
     # Validate the whole layout before creating any files. A link in an existing
     # source or workflow directory must not redirect a write elsewhere.
     for relative in files:
         target = root / relative
-        if _resolve_safe_path(str(target)) != target:
-            raise ValueError(f"Template path '{relative}' contains a symbolic link.")
+        resolved = _resolve_safe_path(str(target))
+        if not resolved.is_relative_to(root):
+            raise ValueError(f"Template path '{relative}' escapes project root.")
+
+        current = root
+        for part in Path(relative).parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(
+                    f"Template path '{relative}' contains a symbolic link."
+                )
         if target.exists() and not target.is_file():
             raise ValueError(f"Expected a regular file at '{target}'.")
         for parent in target.parents:
+            if parent == root:
+                break
             if parent.exists() and not parent.is_dir():
                 raise NotADirectoryError(f"Expected a directory at '{parent}'.")
 
-    created = []
-    kept = []
+    created: list[str] = []
+    updated: list[str] = []
+    kept: list[str] = []
+
     for relative, content in files.items():
         target = root / relative
         target.parent.mkdir(parents=True, exist_ok=True)
 
-        # Convert the content to bytes, replacing CRLF with LF and encoding as UTF-8 if it's a string.
         payload = (
             content
             if isinstance(content, bytes)
             else content.replace("\r\n", "\n").encode("utf-8")
         )
+        existed = target.exists()
+        if existed and not overwrite:
+            kept.append(relative)
+            continue
+
+        mode = "wb" if overwrite else "xb"
         try:
-            # Open the target file in exclusive creation mode.
-            # If the file already exists, a FileExistsError is raised.
-            handle = target.open("xb")
+            handle = target.open(mode)
         except FileExistsError:
             kept.append(relative)
             continue
@@ -122,15 +168,23 @@ def _create_missing(root: Path, files: dict[str, str | bytes]) -> str:
             with handle:
                 handle.write(payload)
         except OSError:
-            target.unlink(missing_ok=True)
+            if not existed:
+                target.unlink(missing_ok=True)
             raise
-        # If the file is created successfully, add it to the list of created files.
-        created.append(relative)
 
-    return (
-        f"Project directory: {root}\nCreated: {', '.join(created) or 'none'}"
-        f"\nKept existing: {', '.join(kept) or 'none'}"
-    )
+        if existed:
+            updated.append(relative)
+        else:
+            created.append(relative)
+
+    lines = [
+        f"Project directory: {root}",
+        f"Created: {', '.join(created) or 'none'}",
+    ]
+    if updated:
+        lines.append(f"Updated: {', '.join(updated)}")
+    lines.append(f"Kept existing: {', '.join(kept) or 'none'}")
+    return "\n".join(lines)
 
 
 @registry.register(ToolType.PROJECT)
@@ -185,7 +239,7 @@ def setup_project(
             encoding="utf-8"
         )
 
-    result = _create_missing(root, files)
+    result = _create_missing(root, files, overwrite=False)
     if ".pre-commit-config.yaml" in files:
         result += "\nTo enable local hooks in a Git checkout, run: pre-commit install"
     return result
@@ -217,23 +271,92 @@ def write_project_test(
             description="Project root relative to the workspace. Omit for the workspace root."
         ),
     ] = ".",
+    overwrite: Annotated[
+        bool,
+        Field(
+            description="Set true to replace an existing test file instead of preserving it."
+        ),
+    ] = False,
 ) -> str:
-    """Add a test to a scaffolded project. Choose its directory and filename automatically and preserve existing tests."""
+    """Add or update a test in a scaffolded project, choosing its directory and filename automatically."""
     lang = _project_language(language)
-    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*(?:_[a-zA-Z0-9]+)*", name):
-        raise ValueError(
-            "Use a test subject containing letters, digits and optional underscores."
-        )
+    subject = _validate_test_subject(name)
     if not content.strip():
         raise ValueError("Provide complete test source.")
     root = _resolve_safe_path(path)
-    if lang is ProjectLanguage.JAVA:
-        class_name = (
-            "".join(part[0].upper() + part[1:] for part in name.split("_")) + "Test"
-        )
-        destination = f"src/test/java/com/example/{class_name}.java"
-    elif lang is ProjectLanguage.PYTHON:
-        destination = f"tests/test_{name}.py"
+    destination, _ = _test_relative_path(lang, subject)
+    return _create_missing(root, {destination: content}, overwrite=overwrite)
+
+
+@registry.register(ToolType.PROJECT)
+def run_test(
+    language: Annotated[
+        str,
+        Field(
+            description="java (JUnit Jupiter), python (unittest), or javascript (node:test)."
+        ),
+    ],
+    name: Annotated[
+        str,
+        Field(
+            description="Test subject without a path or extension, e.g. calculator, shopping_cart, or ShoppingCartTest. Omit to run all tests."
+        ),
+    ] = "",
+    path: Annotated[
+        str,
+        Field(
+            description="Project root relative to the workspace. Omit for the workspace root."
+        ),
+    ] = ".",
+) -> str:
+    """Run a specific test (or the full test suite if `name` is omitted) in a scaffolded project."""
+    lang = _project_language(language)
+    root = _resolve_safe_path(path)
+    if not root.is_dir():
+        raise FileNotFoundError(f"Project directory '{root}' does not exist.")
+
+    if name.strip():
+        subject = _validate_test_subject(name)
+        destination, class_name = _test_relative_path(lang, subject)
+        if not (root / destination).is_file():
+            raise FileNotFoundError(f"Test file '{destination}' does not exist.")
+
+        if lang is ProjectLanguage.JAVA:
+            cmd = ["mvn", "-B", "test", f"-Dtest=com.example.{class_name}"]
+        elif lang is ProjectLanguage.PYTHON:
+            cmd = ["python3", "-m", "unittest", destination]
+        else:
+            cmd = ["node", "--test", destination]
     else:
-        destination = f"test/{name}.test.js"
-    return _create_missing(root, {destination: content})
+        if lang is ProjectLanguage.JAVA:
+            cmd = ["mvn", "-B", "test"]
+        elif lang is ProjectLanguage.PYTHON:
+            cmd = ["python3", "-m", "unittest", "discover", "-s", "tests"]
+        else:
+            cmd = ["node", "--test"]
+
+    try:
+        completed = subprocess.run(
+            cmd,
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=_TEST_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            f"Test runner '{cmd[0]}' is not installed in the sandbox."
+        ) from exc
+    except subprocess.TimeoutExpired:
+        return f"FAILED (timed out after {_TEST_TIMEOUT_SECONDS}s): {' '.join(cmd)}"
+
+    output = "\n".join(
+        part.strip() for part in (completed.stdout, completed.stderr) if part.strip()
+    )
+    status = (
+        "PASSED"
+        if completed.returncode == 0
+        else f"FAILED (exit {completed.returncode})"
+    )
+    return f"Command: {' '.join(cmd)}\nStatus: {status}\n{output}".strip()

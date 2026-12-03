@@ -139,7 +139,14 @@ class ToolType(Enum):
     )
     PROJECT = (
         "Use setup_project to scaffold a project or configure pre-commit and"
-        " GitHub Actions. Omit path unless the user specifies a project root. The template creates src itself. Use write_project_test to add a test."
+        "GitHub Actions. Omit path unless the user specifies a project root. The template creates src itself."
+        "Use write_project_test to add a test."
+        "When creating a project, include a README.md with setup instructions and a brief description of the project."
+        "When creating a project, include a LICENSE file with the appropriate license text."
+        "When creating functions or classes, include docstrings that describe their purpose, parameters, and return values."
+        "Before creating any function or class with a specific intention, create tests for it first using write_project_test."
+        "The tests should cover various scenarios and edge cases."
+        "Check you are not reusing existing function or class names in the project before creating new ones."
     )
     ALL = (
         "Prefer read-only inspection before state-mutating actions. Scope"

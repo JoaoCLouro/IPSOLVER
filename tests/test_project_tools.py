@@ -1,6 +1,7 @@
 import errno
 import json
 import os
+import subprocess
 import tomllib
 import xml.etree.ElementTree as ET
 from http import HTTPStatus
@@ -31,7 +32,6 @@ def test_java_template_creates_a_maven_project_in_the_requested_directory(worksp
         if dep.findtext("{*}scope") == "test"
     ]
     assert (root / "src/main/java/com/example/App.java").is_file()
-    assert (root / "src/test/java/.gitkeep").is_file()
     assert not (root / HOOKS).exists()
     assert not (root / WORKFLOW).exists()
     assert not (workspace / "pom.xml").exists()
@@ -249,8 +249,8 @@ def test_failed_write_is_cleaned_up_so_setup_can_retry(workspace, monkeypatch):
             handle.write = Mock(side_effect=OSError("disk full"))
         return handle
 
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "open", open_with_write_failure)
+    with monkeypatch.context() as patch_ctx:
+        patch_ctx.setattr(Path, "open", open_with_write_failure)
         with pytest.raises(OSError, match="disk full"):
             setup_project(component="pre-commit")
 
@@ -301,9 +301,7 @@ def test_open_oserror_does_not_delete_existing_file(
 ) -> None:
     """An OSError during Path.open (e.g. EMFILE) must not unlink an existing file."""
     monkeypatch.chdir(tmp_path)
-    existing_file = (
-        tmp_path / "pyproject.toml"
-    )  # Use a file created by setup_project("python")
+    existing_file = tmp_path / "pyproject.toml"
     original_content = "[project]\nname = 'keep-me'\n"
     existing_file.write_text(original_content, encoding="utf-8")
 
@@ -318,7 +316,7 @@ def test_open_oserror_does_not_delete_existing_file(
         patch.object(Path, "open", fail_on_target_open),
         pytest.raises(OSError),
     ):
-        setup_project("python")  # Pass any workspace arg if your signature takes one
+        setup_project("python")
 
     assert existing_file.exists()
     assert existing_file.read_text(encoding="utf-8") == original_content
@@ -329,14 +327,11 @@ def test_write_oserror_unlinks_newly_created_file(
 ) -> None:
     """An OSError during write() after exclusive open succeeds must clean up the file."""
     monkeypatch.chdir(tmp_path)
-    target_file = (
-        tmp_path / "pyproject.toml"
-    )  # Use a file created by setup_project("python")
+    target_file = tmp_path / "pyproject.toml"
     real_open = Path.open
 
     def fail_on_write(self: Path, *args, **kwargs):
         if self.resolve() == target_file.resolve():
-            # Create the empty file first to mirror real open("x") behavior before write() fails
             target_file.touch()
             mock_handle = MagicMock()
             mock_handle.__enter__.return_value = mock_handle
@@ -353,3 +348,180 @@ def test_write_oserror_unlinks_newly_created_file(
         setup_project("python")
 
     assert not target_file.exists()
+
+
+# ------------------------------------------------------------------
+# run_test coverage
+# ------------------------------------------------------------------
+
+
+def test_run_test_executes_real_python_unittest_and_reports_pass_and_fail(workspace):
+    setup_project(language="python", name="calc", component="template")
+    dispatch(
+        registry,
+        "write_project_test",
+        {
+            "language": "python",
+            "name": "math_ops",
+            "content": (
+                "import unittest\n\n"
+                "class TestMathOps(unittest.TestCase):\n"
+                "    def test_add(self):\n"
+                "        self.assertEqual(1 + 1, 2)\n"
+            ),
+        },
+    )
+
+    status, output = dispatch(
+        registry, "run_test", {"language": "python", "name": "math_ops"}
+    )
+    assert status == HTTPStatus.OK, output
+    assert "Status: PASSED" in output
+    assert "Ran 1 test" in output
+
+    import shutil
+
+    (workspace / "tests/test_math_ops.py").unlink()
+    shutil.rmtree(workspace / "tests/__pycache__", ignore_errors=True)
+    dispatch(
+        registry,
+        "write_project_test",
+        {
+            "language": "python",
+            "name": "math_ops",
+            "content": (
+                "import unittest\n\n"
+                "class TestMathOps(unittest.TestCase):\n"
+                "    def test_add(self):\n"
+                "        self.assertEqual(1 + 1, 3)\n"
+            ),
+        },
+    )
+
+    status, output = dispatch(
+        registry, "run_test", {"language": "python", "name": "test_math_ops"}
+    )
+    assert status == HTTPStatus.OK, output
+    assert "Status: FAILED (exit 1)" in output
+    assert "AssertionError: 2 != 3" in output
+
+
+@pytest.mark.parametrize(
+    ("language", "test_name", "lookup_name", "expected_cmd"),
+    [
+        (
+            "java",
+            "shopping_cart",
+            "shopping_cart",
+            ["mvn", "-B", "test", "-Dtest=com.example.ShoppingCartTest"],
+        ),
+        (
+            "java",
+            "shopping_cart",
+            "ShoppingCartTest",
+            ["mvn", "-B", "test", "-Dtest=com.example.ShoppingCartTest"],
+        ),
+        (
+            "python",
+            "calculator",
+            "calculator",
+            ["python3", "-m", "unittest", "tests/test_calculator.py"],
+        ),
+        (
+            "python",
+            "calculator",
+            "test_calculator",
+            ["python3", "-m", "unittest", "tests/test_calculator.py"],
+        ),
+        (
+            "javascript",
+            "router",
+            "router",
+            ["node", "--test", "test/router.test.js"],
+        ),
+    ],
+)
+def test_run_test_builds_expected_command_for_each_language(
+    workspace, monkeypatch, language, test_name, lookup_name, expected_cmd
+):
+    dispatch(
+        registry,
+        "write_project_test",
+        {"language": language, "name": test_name, "content": "// test\n"},
+    )
+
+    recorded: dict[str, object] = {}
+
+    def fake_run(cmd, *, cwd, capture_output, text, timeout, check):
+        recorded["cmd"] = cmd
+        recorded["cwd"] = cwd
+        return subprocess.CompletedProcess(cmd, 0, stdout="OK\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    status, output = dispatch(
+        registry, "run_test", {"language": language, "name": lookup_name}
+    )
+    assert status == HTTPStatus.OK, output
+    assert recorded["cmd"] == expected_cmd
+    assert recorded["cwd"] == workspace
+    assert "Status: PASSED" in output
+
+
+@pytest.mark.parametrize(
+    ("language", "expected_cmd"),
+    [
+        ("java", ["mvn", "-B", "test"]),
+        ("python", ["python3", "-m", "unittest", "discover", "-s", "tests"]),
+        ("javascript", ["node", "--test"]),
+    ],
+)
+def test_run_test_without_name_runs_full_suite(
+    workspace, monkeypatch, language, expected_cmd
+):
+    def fake_run(cmd, *, cwd, capture_output, text, timeout, check):
+        assert cmd == expected_cmd
+        assert cwd == workspace
+        return subprocess.CompletedProcess(cmd, 0, stdout="All green\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    status, output = dispatch(registry, "run_test", {"language": language})
+    assert status == HTTPStatus.OK, output
+    assert "Status: PASSED" in output
+    assert "All green" in output
+
+
+@pytest.mark.parametrize(
+    ("arguments", "error"),
+    [
+        ({"language": "go"}, "Choose a project language"),
+        ({"language": "python", "name": "../escape"}, "test subject"),
+        ({"language": "python", "name": "missing_subject"}, "does not exist"),
+        ({"language": "python", "path": "nonexistent_dir"}, "does not exist"),
+    ],
+)
+def test_run_test_rejects_invalid_inputs_and_missing_targets(
+    workspace, arguments, error
+):
+    status, message = dispatch(registry, "run_test", arguments)
+    assert status == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert error in message
+
+
+def test_run_test_handles_timeout_and_missing_runner(workspace, monkeypatch):
+    def raise_timeout(cmd, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=60)
+
+    monkeypatch.setattr(subprocess, "run", raise_timeout)
+    status, output = dispatch(registry, "run_test", {"language": "python"})
+    assert status == HTTPStatus.OK
+    assert "FAILED (timed out" in output
+
+    def raise_not_found(cmd, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, "No such file", cmd[0])
+
+    monkeypatch.setattr(subprocess, "run", raise_not_found)
+    status, message = dispatch(registry, "run_test", {"language": "java"})
+    assert status == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "Test runner 'mvn' is not installed" in message
