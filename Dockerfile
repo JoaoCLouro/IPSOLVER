@@ -74,7 +74,12 @@ CMD ["harness", "/app/config.toml"]
 
 FROM base AS sandbox
 COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /uvx /bin/
-RUN apt-get update && apt-get install -y --no-install-recommends git \
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git \
+        default-jdk-headless \
+        maven \
+        nodejs \
+        npm \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10002 --no-create-home --shell /usr/sbin/nologin sandbox \
  && mkdir -p /workspace && chown sandbox:sandbox /workspace
@@ -87,6 +92,13 @@ COPY src ./src
 COPY README.md ./
 RUN UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-editable
 
+# Pre-warm Maven local repository with JUnit Jupiter & Surefire plugins for offline sandbox execution
+RUN mkdir -p /tmp/mvn-warmup /opt/m2 \
+ && cp -r /opt/harness-src/src/ipsolver/l2_tools/implementations/project_templates/java/. /tmp/mvn-warmup/ \
+ && mvn -B -f /tmp/mvn-warmup/pom.xml -Dmaven.repo.local=/opt/m2 test-compile dependency:go-offline \
+ && rm -rf /tmp/mvn-warmup \
+ && chmod -R a+rX /opt/m2
+
 # Warmups, cached unless the dependencies change
 RUN mkdir -p /opt/pyright-cache \
  && echo 'x: int = 1' > /tmp/warmup.py \
@@ -98,7 +110,8 @@ RUN mkdir -p /opt/pyright-cache \
 ENV PATH="/opt/venv/bin:${PATH}" \
     UV_OFFLINE=1 \
     UV_CACHE_DIR=/tmp/uv-cache \
-    RUFF_CACHE_DIR=/tmp/ruff-cache
+    RUFF_CACHE_DIR=/tmp/ruff-cache \
+    MAVEN_OPTS="-Dmaven.repo.local=/opt/m2"
 USER sandbox
 WORKDIR /workspace
 EXPOSE 8080
