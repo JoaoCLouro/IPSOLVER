@@ -8,7 +8,8 @@ import logging
 import math
 import os
 import threading
-from collections.abc import Callable, Iterator
+import time
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from http import HTTPStatus
 from http import client as HTTPClient
@@ -21,8 +22,6 @@ from ipsolver.defaults import (
     OLLAMA_LOCAL_URL,
     OPENROUTER_URL,
     SANDBOX_LOCAL_URL,
-    get_free_openrouter_models,
-    validate_openrouter_model,
 )
 
 if TYPE_CHECKING:
@@ -40,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 
 DEFAULT_CONTEXT_LENGTH = 8192
+_MAX_FALLBACK_MODELS = 2  # maximum number of fallback models to try for OpenRouter
 
 
 def _env_int(name: str, default: int) -> int:
@@ -104,6 +104,7 @@ class ToolCall:
     Attributes:
         name (str): The name of the tool.
         arguments (dict[str, object]): The arguments for the tool call.
+        id (str): Tool call ID used by OpenAI/OpenRouter tool responses.
     """
 
     name: str
@@ -120,6 +121,7 @@ class Message:
         role (MessageRole): The role of the message sender.
         tool_calls (tuple[ToolCall, ...]): A tuple of tool calls associated with the message.
         tool_name (str | None): The name of the tool associated with the message, if any.
+        tool_call_id (str): The tool call ID on SANDBOX tool result messages, if any.
         compressed (bool): True once the content was shrunk by the ContextCompressor, so it is never shrunk twice.
         summary (bool): True if this message stands in for older messages that were summarized away.
 
@@ -171,6 +173,7 @@ class Message:
         content: str,
         tool_calls: tuple[ToolCall, ...] = (),
         tool_name: str | None = None,
+        tool_call_id: str = "",
         finish_reason: str = "",
         compressed: bool = False,
         summary: bool = False,
@@ -182,6 +185,9 @@ class Message:
         )
         self.tool_name: str | None = (
             tool_name  # on SANDBOX messages carrying a tool result
+        )
+        self.tool_call_id: str = (
+            tool_call_id  # on SANDBOX messages carrying a tool result
         )
         self.finish_reason: str = (
             finish_reason  # on the model's final response; "" means not finished yet
@@ -198,6 +204,7 @@ class Message:
             content=content,
             tool_calls=self.tool_calls,
             tool_name=self.tool_name,
+            tool_call_id=self.tool_call_id,
             finish_reason=self.finish_reason,
             compressed=compressed,
             summary=self.summary,
@@ -561,6 +568,8 @@ class ContextCompressor:
         cap = max(limit // 2, self._MIN_MESSAGE_TOKENS)
 
         running = ""
+        # The lines to be summarized in the current round.
+        # When they exceed the limit, they are folded into `running`.
         pending: list[str] = []
         used = 0
         for msg in middle:
@@ -581,6 +590,7 @@ class ContextCompressor:
         return running or None
 
     def _fold(self, running: str, lines: list[str]) -> str | None:
+        """Summarizes `lines` and appends it to `running`. Returns None on failure."""
         if self._summarizer is None:
             return None
         prompt = f"EXISTING SUMMARY:\n{running}\n\n" if running else ""
@@ -593,6 +603,7 @@ class ContextCompressor:
         return text or None
 
     def _render(self, msg: Message, cap_tokens: int) -> str:
+        """Renders a message into a string suitable for summarization, truncating if necessary."""
         content = self._truncate(msg.content, cap_tokens)
         if msg.role is MessageRole.USER:
             return f"USER: {content}"
@@ -612,6 +623,7 @@ class ContextCompressor:
     # ---- budget and token accounting
 
     def _input_budget(self, tool_schemas: list[dict[str, object]]) -> int:
+        """How many tokens the input can take, given the context length and output reserve."""
         usable = int((self.context_length - self.output_reserve) * self._SAFETY_FACTOR)
         schema_tokens = self._estimate_text(json.dumps(tool_schemas, default=str))
         return max(usable - schema_tokens, self._MIN_MESSAGE_TOKENS)
@@ -720,11 +732,14 @@ class Provider:
         destroy() -> None: Closes the connection and cleans up resources.
     """
 
+    _RETRYABLE_STATUSES: ClassVar[frozenset[int]] = frozenset({429, 502, 503, 504})
+
     def __init__(
         self,
         provider: ProviderType = ProviderType.OLLAMA,
         model: str = os.getenv("OLLAMA_MODEL", "qwen3:1.7b"),
         dry_run: bool = False,
+        fallback_models: Sequence[str] | None = None,
     ):
         """
         Initializes the Provider with the specified connection type.
@@ -733,9 +748,11 @@ class Provider:
             provider (ProviderType): Type of provider in use (OLLAMA, OPENROUTER).
             model (str): The model to use for the connection.
             dry_run (bool): If True, does not establish a connection (used for testing).
+            fallback_models (Sequence[str] | None): Optional ordered backup models for OpenRouter.
         """
 
         self.provider = provider
+        self.fallback_models: list[str] = []
         self._keep_alive = KEEP_ALIVE
         self._context = ContextCompressor.from_env(self._summarize)
         self._client: Client | httpx.Client | None
@@ -796,24 +813,43 @@ class Provider:
                     raise QueryError(
                         HTTPStatus.UNAUTHORIZED.value, "OPENROUTER_API_KEY is not set."
                     )
-                if not validate_openrouter_model(model, api_key=key):
-                    free_models = get_free_openrouter_models(api_key=key)[
-                        :10
-                    ]  # limited to the first 10 models as a suggestion!
-                    hint = (
-                        f" Available free tool models: {', '.join(free_models)}."
-                        if free_models
-                        else ""
-                    )
-                    raise QueryError(
-                        HTTPStatus.NOT_FOUND.value,
-                        f"OpenRouter model '{model}' is unavailable or does not support tools.{hint}",
-                    )
+                # OPenrouter fallback resolution is done at `settings.py`
+                self.fallback_models = self._resolve_openrouter_fallbacks(
+                    key, fallback_models
+                )
                 self._client = httpx.Client(
                     base_url=OPENROUTER_URL,
                     headers={"Authorization": f"Bearer {key}"},
                     timeout=httpx.Timeout(120.0, connect=30.0),
                 )
+
+    def _resolve_openrouter_fallbacks(
+        self, api_key: str, fallback_models: Sequence[str] | None
+    ) -> list[str]:
+        """Builds up to 2 backup models for OpenRouter's native `models` failover array."""
+        if fallback_models is not None:
+            candidates = [m.strip() for m in fallback_models if m and m.strip()]
+        else:
+            env_val = os.getenv("OPENROUTER_FALLBACK_MODELS", "").strip()
+            candidates = [m.strip() for m in env_val.split(",") if m.strip()]
+
+        if candidates:
+            resolved: list[str] = []
+            for candidate in candidates:
+                if candidate == self.model or candidate in resolved:
+                    continue
+                resolved.append(candidate)
+
+                if len(resolved) >= _MAX_FALLBACK_MODELS:
+                    break
+            return resolved
+
+        # Zero-latency default for :free models: let OpenRouter's free router pick a
+        # healthy tool-capable endpoint server-side without an extra /models request.
+        if self.model.endswith(":free") and self.model != "openrouter/free":
+            return ["openrouter/free"]
+
+        return []
 
     # ==========================
     # Public Query Functions
@@ -1030,54 +1066,95 @@ class Provider:
             [self._short_hash(m) for m in wire_messages],
         )
 
-        payload: dict[str, object] = {
-            "model": self.model,
-            "messages": wire_messages,
-            "stream": False,
-        }
-        if tool_schemas:
-            payload["tools"] = tool_schemas
+        # OpenRouter handles failover across `models` server-side within a single request.
+        chain = [self.model, *self.fallback_models][:3]
+        max_retries = 2
+        last_error: QueryResult | None = None
 
-        try:
-            response = client.post("/chat/completions", json=payload)
-        except httpx.TimeoutException:
+        for attempt in range(max_retries + 1):
+            payload: dict[str, object] = {
+                "model": chain[0],
+                "messages": wire_messages,
+                "stream": False,
+            }
+            if len(chain) > 1:
+                payload["models"] = chain
+            if tool_schemas:
+                payload["tools"] = tool_schemas
+                payload["provider"] = {"require_parameters": True}
+
+            try:
+                response = client.post("/chat/completions", json=payload)
+            except httpx.TimeoutException:
+                last_error = QueryResult(
+                    "",
+                    HTTPStatus.GATEWAY_TIMEOUT.value,
+                    "OpenRouter timed out.",
+                    MessageRole.SYSTEM,
+                )
+                if attempt < max_retries:
+                    time.sleep(self._openrouter_retry_delay(attempt, None))
+                    continue
+                return last_error
+            except httpx.TransportError as e:
+                return QueryResult(
+                    "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
+                )
+
+            parsed = self._parse_openrouter_response(response)
+            if isinstance(parsed, QueryResult):
+                if (
+                    parsed.err is not None
+                    and parsed.err.error_code in self._RETRYABLE_STATUSES
+                    and attempt < max_retries
+                ):
+                    time.sleep(self._openrouter_retry_delay(attempt, response.headers))
+                    continue
+                return parsed
+
+            choice, usage = parsed
+            message = choice.get("message") or {}
+            content = message.get("content") or ""
+            tool_calls = tuple(
+                ToolCall(
+                    (tc.get("function") or {}).get("name", ""),
+                    self._parse_tool_args((tc.get("function") or {}).get("arguments")),
+                    id=tc.get("id") or "",
+                )
+                for tc in (message.get("tool_calls") or ())
+            )
+
+            if not content.strip() and not tool_calls:
+                last_error = QueryResult(
+                    "",
+                    HTTPStatus.BAD_GATEWAY.value,
+                    "Model returned empty content and no tool calls.",
+                    MessageRole.SYSTEM,
+                )
+                # If the model returns an empty response, we should try again.
+                if attempt < max_retries:
+                    # Server-side `models` failover does not trigger on 200 OK empty
+                    # completions, so rotate the chain manually on the next attempt.
+                    if len(chain) > 1:
+                        chain = chain[1:] + chain[:1]
+                    time.sleep(self._openrouter_retry_delay(attempt, response.headers))
+                    continue
+                return last_error
+
             return QueryResult(
+                content,
+                HTTPStatus.OK.value,
                 "",
-                HTTPStatus.GATEWAY_TIMEOUT.value,
-                "OpenRouter timed out.",
-                MessageRole.SYSTEM,
-            )
-        except httpx.TransportError as e:
-            return QueryResult(
-                "", HTTPStatus.SERVICE_UNAVAILABLE.value, str(e), MessageRole.SYSTEM
+                MessageRole.HARNESS,
+                tool_calls=tool_calls,
+                thinking=message.get("reasoning") or None,
+                prompt_tokens=usage.get("prompt_tokens") or 0,
+                completion_tokens=usage.get("completion_tokens") or 0,
+                finish_reason=choice.get("finish_reason") or "unknown",
             )
 
-        parsed = self._parse_openrouter_response(response)
-        if isinstance(parsed, QueryResult):
-            return parsed
-
-        choice, usage = parsed
-        message = choice.get("message") or {}
-        tool_calls = tuple(
-            ToolCall(
-                (tc.get("function") or {}).get("name", ""),
-                self._parse_tool_args((tc.get("function") or {}).get("arguments")),
-                id=tc.get("id") or "",
-            )
-            for tc in (message.get("tool_calls") or ())
-        )
-
-        return QueryResult(
-            message.get("content") or "",
-            HTTPStatus.OK.value,
-            "",
-            MessageRole.HARNESS,
-            tool_calls=tool_calls,
-            thinking=message.get("reasoning") or None,
-            prompt_tokens=usage.get("prompt_tokens") or 0,
-            completion_tokens=usage.get("completion_tokens") or 0,
-            finish_reason=choice.get("finish_reason") or "unknown",
-        )
+        assert last_error is not None
+        return last_error
 
     # ==================
     # Cleanup Functions
@@ -1096,6 +1173,34 @@ class Provider:
     # =======================
     # Static Helper Functions
     # =======================
+
+    @staticmethod
+    def _openrouter_retry_delay(attempt: int, headers: httpx.Headers | None) -> float:
+        """Computes backoff seconds from Retry-After, X-RateLimit-Reset, or exponential backoff."""
+        if headers is not None:
+            retry_after = headers.get("retry-after")
+            if retry_after:
+                try:
+                    # Retry-After can be a number of seconds or a HTTP date.
+                    # We only handle the seconds case here.
+                    delay = float(retry_after)
+                    if delay > 0:
+                        # Limit the delay to a maximum of 30 seconds to avoid excessively long waits.
+                        return min(delay, 30.0)
+                except ValueError:
+                    pass
+            # X-RateLimit-Reset is a timestamp in milliseconds when the rate limit resets.
+            reset_ms = headers.get("x-ratelimit-reset")
+            if reset_ms:
+                try:
+                    # Convert milliseconds to seconds and calculate the delay until the reset time.
+                    delay = (float(reset_ms) / 1000.0) - time.time()
+                    if delay > 0:
+                        return min(delay, 30.0)
+                except ValueError:
+                    pass
+        # Exponential backoff with a maximum of 15 seconds.
+        return min(1.5 * (2**attempt), 15.0)
 
     @staticmethod
     def _parse_tool_args(raw_args: Any) -> dict[str, object]:
@@ -1281,14 +1386,19 @@ class Provider:
                     {"role": role, "content": msg.content or None, "tool_calls": calls}
                 )
             elif role == "tool":
-                call_id = ""
-                for k, (name, cid) in enumerate(pending):
-                    if name == msg.tool_name:
-                        call_id = cid
-                        del pending[k]
-                        break
+                call_id = msg.tool_call_id
+                if not call_id:
+                    for k, (name, cid) in enumerate(pending):
+                        if name == msg.tool_name:
+                            call_id = cid
+                            del pending[k]
+                            break
                 wire_messages.append(
-                    {"role": "tool", "tool_call_id": call_id, "content": msg.content}
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": msg.content or "(no output)",
+                    }
                 )
             else:
                 wire_messages.append({"role": role, "content": msg.content})

@@ -94,20 +94,18 @@ class AgentLoop:
         messages = self._working_history(history)
         # Everything from here on is the current turn: never summarized away.
         turn_start = len(messages)
-        messages.append(Message(role=MessageRole.SYSTEM, content=self.default_prompt))
-        messages.append(Message(role=MessageRole.USER, content=user_input))
         tool_types = tool_type_from_input(user_input)
         schemas: list[dict[str, Any]] = []
+        system_parts = [self.default_prompt]
 
         for tool_type in tool_types:
             schemas.extend(self.registry.get_schemas_for_tool_type(tool_type))
-            # Adds a system message adding recommendations for the tool type to the conversation history
-            messages.append(
-                Message(
-                    role=MessageRole.SYSTEM,
-                    content=f"{tool_type.value}",
-                )
-            )
+            system_parts.append(f"{tool_type.value}")
+
+        messages.append(
+            Message(role=MessageRole.SYSTEM, content="\n\n".join(system_parts))
+        )
+        messages.append(Message(role=MessageRole.USER, content=user_input))
 
         for iteration in range(1, self.max_iterations + 1):
             logger.debug("iteration %d/%d", iteration, self.max_iterations)
@@ -115,9 +113,9 @@ class AgentLoop:
                 messages, schemas, turn_start, history_src
             )
             response = self.client.query(messages, schemas).unwrap_or_else(
-                lambda _: Message(
+                lambda err: Message(
                     role=MessageRole.SYSTEM,
-                    content="Error: Unable to generate a response.",
+                    content=f"Error ({err.error_code}): {err.reason}",
                     finish_reason="error",
                 )
             )
@@ -143,9 +141,9 @@ class AgentLoop:
         logger.debug("iteration limit reached, requesting a final answer")
         messages, turn_start = self._fit_context(messages, [], turn_start, history_src)
         return self.client.query(messages, []).unwrap_or_else(
-            lambda _: Message(
+            lambda err: Message(
                 role=MessageRole.SYSTEM,
-                content=f"Error: no final answer after {self.max_iterations} rounds.",
+                content=f"Error after {self.max_iterations} rounds ({err.error_code}): {err.reason}",
                 finish_reason="error",
             )
         )
@@ -245,7 +243,10 @@ class AgentLoop:
                 )
             messages.append(
                 Message(
-                    role=MessageRole.SANDBOX, content=content, tool_name=tool_call.name
+                    role=MessageRole.SANDBOX,
+                    content=content,
+                    tool_name=tool_call.name,
+                    tool_call_id=tool_call.id,
                 )
             )
         return messages

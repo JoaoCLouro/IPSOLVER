@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import warnings
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
@@ -24,14 +24,13 @@ class Settings(BaseSettings):
 
     MODE: Literal["local", "cloud"] = "local"
     OLLAMA_MODEL: str = Field(default="qwen3:1.7b", min_length=1)
-    OPENROUTER_MODEL: str = Field(
-        default="baidu/ernie-5.5-flash-preview:free", min_length=1
-    )
+    OPENROUTER_MODEL: str = Field(default="openrouter/free", min_length=1)
     MAX_TOKENS: int = Field(default=16384, gt=8192)
     CONTEXT_LENGTH: int = Field(default=16384, gt=8192)
     MAX_RAM: int = Field(default=10, ge=10)
 
     OPENROUTER_API_KEY: SecretStr = SecretStr("")
+    OPENROUTER_FALLBACK_MODELS: str = Field(default="")
     GIT_AUTHOR_NAME: str = ""
     GIT_AUTHOR_EMAIL: str = ""
     GIT_COMMITTER_NAME: str = ""
@@ -144,8 +143,12 @@ class Settings(BaseSettings):
             )
 
     def verify_openrouter_model(self) -> None:
+        api_key = self.OPENROUTER_API_KEY.get_secret_value().strip()
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         try:
-            resp = httpx.get(OPENROUTER_MODELS_URL, timeout=HTTP_TIMEOUT)
+            resp = httpx.get(
+                OPENROUTER_MODELS_URL, headers=headers, timeout=HTTP_TIMEOUT
+            )
             resp.raise_for_status()
             payload = resp.json()
         except (httpx.HTTPError, ValueError) as e:
@@ -153,12 +156,49 @@ class Settings(BaseSettings):
                 f"Failed to fetch available models from OpenRouter: {e}"
             ) from e
 
-        # Response shape: {"data": [{"id": "vendor/model", ...}, ...]}
-        available = {m.get("id") for m in payload.get("data", [])}
-        if self.OPENROUTER_MODEL not in available:
-            raise ValueError(
-                f"OPENROUTER_MODEL '{self.OPENROUTER_MODEL}' is not available on OpenRouter."
-            )
+        # Response shape: {"data": [{"id": "vendor/model", "supported_parameters": [...]}, ...]}
+        models_by_id: dict[str, dict[str, Any]] = {
+            m["id"]: m
+            for m in payload.get("data", [])
+            if isinstance(m, dict) and m.get("id")
+        }
+
+        def _validate_entry(model_id: str, setting_name: str) -> None:
+            meta = models_by_id.get(model_id)
+            if meta is None:
+                raise ValueError(
+                    f"{setting_name} '{model_id}' is not available on OpenRouter."
+                )
+            if model_id != "openrouter/free" and "supported_parameters" in meta:
+                params = meta["supported_parameters"] or []
+                if "tools" not in params:
+                    raise ValueError(
+                        f"{setting_name} '{model_id}' does not support tool calling on OpenRouter."
+                    )
+
+        _validate_entry(self.OPENROUTER_MODEL.strip(), "OPENROUTER_MODEL")
+        valid_fallbacks: list[str] = []
+        for raw_fallback in self.OPENROUTER_FALLBACK_MODELS.split(","):
+            fallback = raw_fallback.strip()
+            if not fallback:
+                continue
+            try:
+                _validate_entry(fallback, "OPENROUTER_FALLBACK_MODELS")
+                if fallback not in valid_fallbacks:
+                    valid_fallbacks.append(fallback)
+            except ValueError as e:
+                warnings.warn(
+                    f"Invalid fallback model '{fallback}' in OPENROUTER_FALLBACK_MODELS: {e}",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
+        if not valid_fallbacks and self.OPENROUTER_MODEL.strip() != "openrouter/free":
+            # openrouter/free is always a valid fallback returning a default model decided by the service, so we ensure at least that one is present.
+            valid_fallbacks = ["openrouter/free"]
+
+        self.OPENROUTER_FALLBACK_MODELS = ",".join(valid_fallbacks)
+        os.environ["OPENROUTER_FALLBACK_MODELS"] = self.OPENROUTER_FALLBACK_MODELS
 
     def export_to_environ(self) -> None:
         """Write all validated settings (including secrets) into os.environ."""
