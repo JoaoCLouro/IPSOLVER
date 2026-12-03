@@ -22,8 +22,6 @@ from ipsolver.defaults import (
     OLLAMA_LOCAL_URL,
     OPENROUTER_URL,
     SANDBOX_LOCAL_URL,
-    get_free_openrouter_models,
-    validate_openrouter_model,
 )
 
 if TYPE_CHECKING:
@@ -41,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 
 DEFAULT_CONTEXT_LENGTH = 8192
+_MAX_FALLBACK_MODELS = 2  # maximum number of fallback models to try for OpenRouter
 
 
 def _env_int(name: str, default: int) -> int:
@@ -569,6 +568,8 @@ class ContextCompressor:
         cap = max(limit // 2, self._MIN_MESSAGE_TOKENS)
 
         running = ""
+        # The lines to be summarized in the current round.
+        # When they exceed the limit, they are folded into `running`.
         pending: list[str] = []
         used = 0
         for msg in middle:
@@ -589,6 +590,7 @@ class ContextCompressor:
         return running or None
 
     def _fold(self, running: str, lines: list[str]) -> str | None:
+        """Summarizes `lines` and appends it to `running`. Returns None on failure."""
         if self._summarizer is None:
             return None
         prompt = f"EXISTING SUMMARY:\n{running}\n\n" if running else ""
@@ -601,6 +603,7 @@ class ContextCompressor:
         return text or None
 
     def _render(self, msg: Message, cap_tokens: int) -> str:
+        """Renders a message into a string suitable for summarization, truncating if necessary."""
         content = self._truncate(msg.content, cap_tokens)
         if msg.role is MessageRole.USER:
             return f"USER: {content}"
@@ -620,6 +623,7 @@ class ContextCompressor:
     # ---- budget and token accounting
 
     def _input_budget(self, tool_schemas: list[dict[str, object]]) -> int:
+        """How many tokens the input can take, given the context length and output reserve."""
         usable = int((self.context_length - self.output_reserve) * self._SAFETY_FACTOR)
         schema_tokens = self._estimate_text(json.dumps(tool_schemas, default=str))
         return max(usable - schema_tokens, self._MIN_MESSAGE_TOKENS)
@@ -809,19 +813,7 @@ class Provider:
                     raise QueryError(
                         HTTPStatus.UNAUTHORIZED.value, "OPENROUTER_API_KEY is not set."
                     )
-                if not validate_openrouter_model(model, api_key=key):
-                    free_models = get_free_openrouter_models(api_key=key)[
-                        :10
-                    ]  # limited to the first 10 models as a suggestion!
-                    hint = (
-                        f" Available free tool models: {', '.join(free_models)}."
-                        if free_models
-                        else ""
-                    )
-                    raise QueryError(
-                        HTTPStatus.NOT_FOUND.value,
-                        f"OpenRouter model '{model}' is unavailable or does not support tools.{hint}",
-                    )
+                # OPenrouter fallback resolution is done at `settings.py`
                 self.fallback_models = self._resolve_openrouter_fallbacks(
                     key, fallback_models
                 )
@@ -846,14 +838,9 @@ class Provider:
             for candidate in candidates:
                 if candidate == self.model or candidate in resolved:
                     continue
-                if validate_openrouter_model(candidate, api_key=api_key):
-                    resolved.append(candidate)
-                else:
-                    logger.warning(
-                        "Skipping invalid or non-tool OpenRouter fallback model '%s'",
-                        candidate,
-                    )
-                if len(resolved) >= 2:
+                resolved.append(candidate)
+
+                if len(resolved) >= _MAX_FALLBACK_MODELS:
                     break
             return resolved
 

@@ -177,10 +177,28 @@ class Settings(BaseSettings):
                     )
 
         _validate_entry(self.OPENROUTER_MODEL.strip(), "OPENROUTER_MODEL")
+        valid_fallbacks: list[str] = []
         for raw_fallback in self.OPENROUTER_FALLBACK_MODELS.split(","):
             fallback = raw_fallback.strip()
-            if fallback:
+            if not fallback:
+                continue
+            try:
                 _validate_entry(fallback, "OPENROUTER_FALLBACK_MODELS")
+                if fallback not in valid_fallbacks:
+                    valid_fallbacks.append(fallback)
+            except ValueError as e:
+                warnings.warn(
+                    f"Invalid fallback model '{fallback}' in OPENROUTER_FALLBACK_MODELS: {e}",
+                    UserWarning,
+                    stacklevel=2,
+                )
+
+        if not valid_fallbacks and self.OPENROUTER_MODEL.strip() != "openrouter/free":
+            # openrouter/free is always a valid fallback returning a default model decided by the service, so we ensure at least that one is present.
+            valid_fallbacks = ["openrouter/free"]
+
+        self.OPENROUTER_FALLBACK_MODELS = ",".join(valid_fallbacks)
+        os.environ["OPENROUTER_FALLBACK_MODELS"] = self.OPENROUTER_FALLBACK_MODELS
 
     def export_to_environ(self) -> None:
         """Write all validated settings (including secrets) into os.environ."""
