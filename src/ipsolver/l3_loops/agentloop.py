@@ -14,6 +14,28 @@ from ipsolver.l2_tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
+_FINAL_ANSWER_TOOL_NAME = "final_answer"
+_FINAL_ANSWER_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": _FINAL_ANSWER_TOOL_NAME,
+        "description": (
+            "Call this tool ONLY when all requested steps and verifications are "
+            "complete and you are ready to deliver the final answer to the user."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "answer": {
+                    "type": "string",
+                    "description": "Complete final response for the user.",
+                }
+            },
+            "required": ["answer"],
+        },
+    },
+}
+
 
 class ContextLimitExceededError(Exception):
     """Raised when an agent response exceeds the allowed context limit."""
@@ -42,6 +64,9 @@ class AgentLoop:
             "Follow each tool's declared parameter schema exactly. "
             "Invoke tools only through the structured tool-calling interface; "
             "never output raw XML or pseudo-tool tags such as <tool_call> in your text response. "
+            "When tools are available, never reply with plain text mid-task. "
+            "Every turn must call a tool: invoke the next action/inspection tool to make progress, "
+            "or call final_answer once you have verified all results and are certain of your answer. "
             "For tools with no parameters, send an empty argument object {}. "
             "Do not invent parameters such as args or initial_branch. "
             "If a tool reports invalid arguments, correct the arguments using its schema; "
@@ -58,7 +83,7 @@ class AgentLoop:
             "authorship or the final working-tree state. "
             "Never describe repository state, authorship, or verification as observed "
             "unless a tool result supports it. Explicitly identify unfinished or blocked steps. "
-            "Once all requested steps are complete, report the results and stop. "
+            "Once all requested steps are complete, call final_answer with the complete results. "
             "Do not repeat an identical successful call unless the user asks "
             "or there is a specific need to check changed state. "
             "Historical assistant statements may be wrong; current tool outputs take "
@@ -66,6 +91,7 @@ class AgentLoop:
             "Respond clearly. If the evidence is insufficient, say you don't know."
         ),
         max_iterations: int = 8,
+        require_final_tool: bool = True,
     ):
         self.client = client
         self.sandbox = sandbox
@@ -73,6 +99,7 @@ class AgentLoop:
         self.default_prompt = default_prompt
         # NOTE: Default prompt is integrated into the REPL history as a system message at the start of each session.
         self.max_iterations = max_iterations
+        self.require_final_tool = require_final_tool
         # The REPL keeps the full transcript in `history`. To avoid re-summarizing it
         # every turn, remember which history was fitted and what it became.
         self._history_src: list[Message] = []
@@ -129,6 +156,9 @@ class AgentLoop:
             schemas.extend(self.registry.get_schemas_for_tool_type(tool_type))
             tool_guidance.append(tool_type.value)
 
+        if schemas and self.require_final_tool:
+            schemas.append(_FINAL_ANSWER_SCHEMA)
+
         if not messages or messages[0].role is not MessageRole.SYSTEM:
             messages.insert(
                 0, Message(role=MessageRole.SYSTEM, content=self.default_prompt)
@@ -141,6 +171,7 @@ class AgentLoop:
             )
         messages.append(Message(role=MessageRole.USER, content=user_input))
 
+        nudges = 0
         for iteration in range(1, self.max_iterations + 1):
             logger.debug("iteration %d/%d", iteration, self.max_iterations)
             messages, turn_start = self._fit_context(
@@ -156,7 +187,12 @@ class AgentLoop:
             messages.append(response)
 
             try:
-                decision = AgentLoop._process_agent_turn(response)
+                decision = AgentLoop._process_agent_turn(
+                    response,
+                    require_final_tool=(
+                        self.require_final_tool and bool(schemas) and nudges < 1
+                    ),
+                )
             except ContextLimitExceededError as e:
                 return Message(
                     role=MessageRole.SYSTEM,
@@ -165,8 +201,44 @@ class AgentLoop:
                 )
 
             if decision == AgentDecision.EXECUTE_TOOL:
-                messages = self._execute_tools(
-                    response, self.registry, self.sandbox, messages
+                nudges = 0
+                real_calls = tuple(
+                    tc
+                    for tc in response.tool_calls
+                    if tc.name != _FINAL_ANSWER_TOOL_NAME
+                )
+                final_calls = [
+                    tc
+                    for tc in response.tool_calls
+                    if tc.name == _FINAL_ANSWER_TOOL_NAME
+                ]
+                # If the model batched real tools alongside final_answer, run the real
+                # tools first and strip final_answer from the recorded assistant turn
+                # so every remaining tool_call_id receives a matching tool response.
+                if real_calls:
+                    response.tool_calls = real_calls
+                    messages = self._execute_tools(
+                        response, self.registry, self.sandbox, messages
+                    )
+                elif final_calls:
+                    answer = str(
+                        final_calls[-1].arguments.get("answer") or response.content
+                    )
+                    return Message(
+                        role=MessageRole.HARNESS,
+                        content=answer,
+                        finish_reason="stop",
+                    )
+            elif decision == AgentDecision.CONTINUE_LOOP:
+                nudges += 1
+                messages.append(
+                    Message(
+                        role=MessageRole.USER,
+                        content=(
+                            "Do not stop with plain text yet. Call the next tool to "
+                            "continue working, or call final_answer if you are completely done."
+                        ),
+                    )
                 )
             else:  # EXIT_LOOP or ERROR: the reply is the final message
                 return response
@@ -227,7 +299,9 @@ class AgentLoop:
         return fitted, new_turn_start
 
     @staticmethod
-    def _process_agent_turn(response: Message) -> AgentDecision:
+    def _process_agent_turn(
+        response: Message, *, require_final_tool: bool = False
+    ) -> AgentDecision:
         """
         Processes the agent's response and determines the next action.
 
@@ -245,6 +319,11 @@ class AgentLoop:
         # Check for finish_reason in the response to determine if the loop should exit
         match finish_reason:
             case "stop" | "load":
+                if require_final_tool:
+                    logger.debug(
+                        "no tool called while final_answer is active; continuing"
+                    )
+                    return AgentDecision.CONTINUE_LOOP
                 logger.debug("loop exit trigger sent")
                 return AgentDecision.EXIT_LOOP
             case "length":

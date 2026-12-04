@@ -81,10 +81,16 @@ def test_agent_loop_can_complete_commit_and_verification_before_answering():
             finish_reason="stop",
         ),
         QueryResult(
-            "Committed abc123 by Test User; working tree is clean.",
+            "",
             200,
             "OK",
             role=MessageRole.HARNESS,
+            tool_calls=(
+                ToolCall(
+                    "final_answer",
+                    {"answer": "Committed abc123 by Test User; working tree is clean."},
+                ),
+            ),
             finish_reason="stop",
         ),
     ]

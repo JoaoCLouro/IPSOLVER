@@ -45,10 +45,16 @@ def test_repl_sends_input_once_with_saved_context(tmp_path, monkeypatch):
                 finish_reason="stop",
             )
         return QueryResult(
-            "No commits yet on main; init.txt is untracked.",
+            "",
             200,
             "OK",
             role=MessageRole.HARNESS,
+            tool_calls=(
+                ToolCall(
+                    "final_answer",
+                    {"answer": "No commits yet on main; init.txt is untracked."},
+                ),
+            ),
             finish_reason="stop",
         )
 
