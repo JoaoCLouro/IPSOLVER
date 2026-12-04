@@ -33,6 +33,11 @@ def func_to_schema(func: Callable[..., object]) -> dict[str, object]:
     model_name = f"{func_name.title().replace('_', '')}Parameters"
     ParamModel = create_model(model_name, **fields)  # type: ignore
     parameters = ParamModel.model_json_schema()
+    # Pydantic's auto-generated "title" fields add JSON token overhead without aiding tool calls.
+    parameters.pop("title", None)
+    for prop in parameters.get("properties", {}).values():
+        if isinstance(prop, dict):
+            prop.pop("title", None)
     # Keep the schema shape consistent for tools with no required arguments.
     parameters.setdefault("required", [])
 

@@ -172,6 +172,10 @@ class AgentLoop:
         messages.append(Message(role=MessageRole.USER, content=user_input))
 
         nudges = 0
+        executed_tools = False
+        last_batch_key: tuple[tuple[str, str], ...] | None = None
+        seen_batches: dict[tuple[tuple[str, str], ...], int] = {}
+        stuck_loop = False
         for iteration in range(1, self.max_iterations + 1):
             logger.debug("iteration %d/%d", iteration, self.max_iterations)
             messages, turn_start = self._fit_context(
@@ -187,11 +191,15 @@ class AgentLoop:
             messages.append(response)
 
             try:
+                need_final_tool = (
+                    self.require_final_tool
+                    and bool(schemas)
+                    and nudges < 1
+                    and (not executed_tools or not response.content.strip())
+                )
                 decision = AgentLoop._process_agent_turn(
                     response,
-                    require_final_tool=(
-                        self.require_final_tool and bool(schemas) and nudges < 2
-                    ),
+                    require_final_tool=need_final_tool,
                 )
             except ContextLimitExceededError as e:
                 return Message(
@@ -211,6 +219,21 @@ class AgentLoop:
                 # tools first and strip final_answer from the recorded assistant turn
                 # so every remaining tool_call_id receives a matching tool response.
                 if real_calls:
+                    batch_key = tuple(
+                        (tc.name, json.dumps(tc.arguments, sort_keys=True, default=str))
+                        for tc in real_calls
+                    )
+                    seen_batches[batch_key] = seen_batches.get(batch_key, 0) + 1
+                    if batch_key == last_batch_key or seen_batches[batch_key] >= 3:
+                        logger.debug(
+                            "duplicate tool batch detected; stopping tool loop"
+                        )
+                        # Remove the unexecuted assistant tool-call message before fallback summary
+                        messages.pop()
+                        stuck_loop = True
+                        break
+                    last_batch_key = batch_key
+                    executed_tools = True
                     response.tool_calls = real_calls
                     messages = self._execute_tools(
                         response, self.registry, self.sandbox, messages
@@ -235,14 +258,16 @@ class AgentLoop:
         # cleanly without calling more action tools or leaking raw XML tool tags.
         logger.debug("iteration limit reached, requesting a final answer")
         fallback_schemas = (
-            [_FINAL_ANSWER_SCHEMA] if (schemas and self.require_final_tool) else []
+            [_FINAL_ANSWER_SCHEMA]
+            if (schemas and self.require_final_tool and not stuck_loop)
+            else []
         )
         fallback_prompt = (
             "Tool iteration limit reached. Do not call any action tools; "
             "call final_answer now with a summary of what you accomplished and what remains."
             if fallback_schemas
-            else "Tool iteration limit reached. Do not call any more tools; "
-            "summarize what you accomplished and what remains."
+            else "Do not call any more tools; "
+            "summarize what you accomplished and answer the user based on the tool results."
         )
         messages.append(Message(role=MessageRole.USER, content=fallback_prompt))
         messages, turn_start = self._fit_context(

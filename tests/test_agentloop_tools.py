@@ -130,3 +130,127 @@ def test_agent_loop_can_complete_commit_and_verification_before_answering():
         "git_status",
     ]
     assert len(history) == 1
+
+
+def test_conversational_prompt_runs_single_query_without_tools():
+    from ipsolver.l2_tools.implementations import registry
+
+    provider = Mock()
+    provider.fit_context.side_effect = lambda messages, *args, **kwargs: messages
+    snapshots = []
+
+    def query(messages, schemas):
+        snapshots.append((list(messages), list(schemas)))
+        return QueryResult(
+            "4", 200, "OK", role=MessageRole.HARNESS, finish_reason="stop"
+        )
+
+    provider.query.side_effect = query
+    sandbox = Mock()
+    loop = AgentLoop(provider, sandbox, registry)
+
+    response = loop.run("What is 2+2?", [])
+
+    assert response.content == "4"
+    assert provider.query.call_count == 1
+    sent_messages, sent_schemas = snapshots[0]
+    assert sent_schemas == []
+    assert [m.role for m in sent_messages] == [MessageRole.SYSTEM, MessageRole.USER]
+
+
+def test_plain_text_answer_after_tool_execution_exits_without_extra_nudge():
+    from ipsolver.l2_tools.implementations import registry
+
+    provider = Mock()
+    provider.fit_context.side_effect = lambda messages, *args, **kwargs: messages
+    provider.query.side_effect = [
+        QueryResult(
+            "",
+            200,
+            "OK",
+            role=MessageRole.HARNESS,
+            tool_calls=(ToolCall("git_status", {}),),
+            finish_reason="stop",
+        ),
+        QueryResult(
+            "Working tree is clean.",
+            200,
+            "OK",
+            role=MessageRole.HARNESS,
+            finish_reason="stop",
+        ),
+    ]
+    sandbox = Mock()
+    sandbox.query.return_value = QueryResult("## main", 200, "OK")
+    loop = AgentLoop(provider, sandbox, registry)
+
+    response = loop.run("Check git status", [])
+
+    assert response.content == "Working tree is clean."
+    assert provider.query.call_count == 2
+
+
+def test_consecutive_duplicate_tool_batch_breaks_loop():
+    from ipsolver.l2_tools.implementations import registry
+
+    provider = Mock()
+    provider.fit_context.side_effect = lambda messages, *args, **kwargs: messages
+    duplicate_call = QueryResult(
+        "",
+        200,
+        "OK",
+        role=MessageRole.HARNESS,
+        tool_calls=(ToolCall("git_status", {}),),
+        finish_reason="stop",
+    )
+    provider.query.side_effect = [
+        duplicate_call,
+        duplicate_call,
+        QueryResult(
+            "Stopped: working tree is on main.",
+            200,
+            "OK",
+            role=MessageRole.HARNESS,
+            finish_reason="stop",
+        ),
+    ]
+    sandbox = Mock()
+    sandbox.query.return_value = QueryResult("## main", 200, "OK")
+    loop = AgentLoop(provider, sandbox, registry, max_iterations=16)
+
+    response = loop.run("Check git status", [])
+
+    assert response.content == "Stopped: working tree is on main."
+    assert sandbox.query.call_count == 1
+    assert provider.query.call_count == 3
+    assert provider.query.call_args_list[-1].args[1] == []
+
+
+def test_nudge_happens_at_most_once_before_tools_run():
+    from ipsolver.l2_tools.implementations import registry
+
+    provider = Mock()
+    provider.fit_context.side_effect = lambda messages, *args, **kwargs: messages
+    provider.query.side_effect = [
+        QueryResult(
+            "Let me think.",
+            200,
+            "OK",
+            role=MessageRole.HARNESS,
+            finish_reason="stop",
+        ),
+        QueryResult(
+            "Here is the direct answer.",
+            200,
+            "OK",
+            role=MessageRole.HARNESS,
+            finish_reason="stop",
+        ),
+    ]
+    sandbox = Mock()
+    loop = AgentLoop(provider, sandbox, registry)
+
+    response = loop.run("Check git status", [])
+
+    assert response.content == "Here is the direct answer."
+    assert provider.query.call_count == 2

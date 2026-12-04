@@ -27,31 +27,35 @@ ROOT = next(
 )
 
 GIT_ALIASES = [
-    "directory",
-    "dir",
-    "files",
-    "file",
     "git",
+    "repository",
+    "repositories",
+    "repo",
     "commit",
+    "commits",
     "push",
     "pull",
     "clone",
     "checkout",
     "branch",
+    "branches",
     "merge",
     "rebase",
     "status",
     "log",
+    "logs",
     "diff",
+    "diffs",
     "stage",
     "unstage",
     "reset",
     "fetch",
     "remote",
+    "remotes",
     "tag",
+    "tags",
     "init",
     "config",
-    "show",
     "apply",
     "archive",
     "bisect",
@@ -64,26 +68,60 @@ GIT_ALIASES = [
     "revert",
     "shortlog",
     "submodule",
+    "stash",
+    "stashes",
+    "switch",
+    "conflict",
+    "conflicts",
 ]
 FILE_ALIASES = [
     "file",
+    "files",
     "folder",
+    "folders",
     "directory",
+    "directories",
     "dir",
+    "dirs",
     "path",
+    "paths",
     "workspace",
     "read",
     "write",
     "create",
+    "edit",
+    "modify",
+    "inspect",
+    "rename",
+    "copy",
     "delete",
     "remove",
     "list",
     "content",
+    "contents",
     "save",
     "open",
 ]
-MEMORY_ALIASES = ["memory", "store", "retrieve", "remember", "recall"]
-COMMAND_ALIASES = ["command", "execute", "run", "shell", "terminal", "bash", "script"]
+MEMORY_ALIASES = [
+    "memory",
+    "memories",
+    "store",
+    "retrieve",
+    "remember",
+    "recall",
+    "forget",
+]
+COMMAND_ALIASES = [
+    "command",
+    "commands",
+    "execute",
+    "run",
+    "shell",
+    "terminal",
+    "bash",
+    "script",
+    "scripts",
+]
 PROJECT_ALIASES = [
     "project",
     "template",
@@ -156,6 +194,21 @@ class ToolType(Enum):
     )
 
 
+_FILE_REF_RE = re.compile(
+    r"(?:^|\s)(?:\.\.?/|[\w-]+/)[\w./-]+|(?<![.\w])(?!node\.js\b)[\w-]+\."
+    r"(?:py|js|ts|jsx|tsx|java|md|txt|json|ya?ml|toml|xml|html|css|sh|csv|log|env|ini|cfg|conf|lock)\b",
+    re.IGNORECASE,
+)
+
+
+def _count_alias_matches(text: str, aliases: list[str]) -> int:
+    """Count distinct aliases appearing as whole tokens (treating '_' as a separator)."""
+    return sum(
+        bool(re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", text))
+        for alias in aliases
+    )
+
+
 def tool_type_from_input(input_str: str) -> list[ToolType]:
     """
     Determines the tool type based on the input string.
@@ -164,16 +217,18 @@ def tool_type_from_input(input_str: str) -> list[ToolType]:
         input_str (str): The input string to analyze.
 
     Returns:
-        list[ToolType]: The corresponding ToolType(s).
+        list[ToolType]: The corresponding ToolType(s), or an empty list when no
+            tool intent is detected.
     """
     input_lower = input_str.lower()
+    file_count = _count_alias_matches(input_lower, FILE_ALIASES)
+    if _FILE_REF_RE.search(input_str):
+        file_count += 1
     counts = {
-        ToolType.GIT: sum(alias in input_lower for alias in GIT_ALIASES),
-        ToolType.FILES: sum(alias in input_lower for alias in FILE_ALIASES),
-        ToolType.MEMORY: sum(alias in input_lower for alias in MEMORY_ALIASES),
-        ToolType.COMMAND: sum(
-            bool(re.search(rf"\b{alias}", input_lower)) for alias in COMMAND_ALIASES
-        ),
+        ToolType.GIT: _count_alias_matches(input_lower, GIT_ALIASES),
+        ToolType.FILES: file_count,
+        ToolType.MEMORY: _count_alias_matches(input_lower, MEMORY_ALIASES),
+        ToolType.COMMAND: _count_alias_matches(input_lower, COMMAND_ALIASES),
     }
     best = max(counts.values())
     selected = [
@@ -190,6 +245,4 @@ def tool_type_from_input(input_str: str) -> list[ToolType]:
         )
     ):
         selected.insert(0, ToolType.PROJECT)
-    return selected or [
-        tool_type for tool_type in ToolType if tool_type is not ToolType.ALL
-    ]
+    return selected

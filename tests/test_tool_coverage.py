@@ -101,3 +101,33 @@ def test_javascript_file_and_script_requests_keep_their_own_tools():
 
 def test_writing_unit_tests_offers_project_tools():
     assert ToolType.PROJECT in tool_type_from_input("Write unit tests for the cart")
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "What is 2+2?",
+        "Explain how recursion works",
+        "Already done, thanks",
+        "Show me an example of a Python class",
+    ],
+)
+def test_conversational_prompts_do_not_attach_tools(prompt):
+    assert tool_type_from_input(prompt) == []
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "List files in the workspace",
+        "Create a directory",
+        "Inspect README.md",
+        "Read src/main.py",
+    ],
+)
+def test_file_and_directory_prompts_only_select_files(prompt):
+    assert tool_type_from_input(prompt) == [ToolType.FILES]
+
+
+def test_snake_case_tool_names_still_match_their_type():
+    assert tool_type_from_input("Call git_status") == [ToolType.GIT]

@@ -1091,7 +1091,10 @@ class Provider:
                 stream=True,
                 think=False,
                 keep_alive=self._keep_alive,
-                options={"num_ctx": self._context.context_length},
+                options={
+                    "num_ctx": self._context.context_length,
+                    "num_predict": self._context.output_reserve,
+                },
             )
 
             # Collect the streamed response so it gets fully consumed and ready to be validated and returned.
