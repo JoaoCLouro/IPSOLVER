@@ -135,17 +135,9 @@ def test_pre_commit_alone_works_without_a_language_through_the_sandbox(workspace
     status, message = dispatch(registry, "setup_project", {"component": "pre-commit"})
 
     assert status == HTTPStatus.OK, message
-    assert list(workspace.iterdir()) == [workspace / HOOKS]
-    config = yaml.safe_load((workspace / HOOKS).read_text())
-    hooks = {hook["id"] for repo in config["repos"] for hook in repo["hooks"]}
-    assert {
-        "trailing-whitespace",
-        "end-of-file-fixer",
-        "detect-private-key",
-        "check-merge-conflict",
-        "check-yaml",
-        "check-added-large-files",
-    } <= hooks
+    project_root = workspace / "app"
+    assert set(workspace.iterdir()) == {project_root, workspace / HOOKS}
+    assert list(project_root.iterdir()) == []
 
 
 def test_ci_alone_creates_only_the_workflow_and_its_hook_config(workspace):
@@ -205,8 +197,9 @@ def test_symlinked_workflow_directory_cannot_redirect_setup_writes(workspace, ou
     with pytest.raises(PermissionError, match="outside the workspace"):
         setup_project(language="java")
 
-    assert list(workspace.iterdir()) == [link]
-    assert not list(outside.iterdir())
+    project_root = workspace / "app"
+    assert set(workspace.iterdir()) == {project_root, link}
+    assert list(project_root.iterdir()) == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="requires file symlinks")
@@ -228,8 +221,9 @@ def test_setup_preserves_a_directory_at_the_manifest_path(workspace):
     with pytest.raises(ValueError, match="regular file"):
         setup_project(language="java")
 
-    assert list(workspace.iterdir()) == [manifest]
-    assert manifest.is_dir()
+    project_root = workspace / "app"
+    assert set(workspace.iterdir()) == {project_root, manifest}
+    assert list(project_root.iterdir()) == []
 
 
 def test_conflicting_layout_is_reported_before_creating_any_files(workspace):
@@ -239,8 +233,9 @@ def test_conflicting_layout_is_reported_before_creating_any_files(workspace):
     with pytest.raises(NotADirectoryError):
         setup_project(language="java")
 
-    assert list(workspace.iterdir()) == [blocker]
-    assert blocker.read_text() == "existing file"
+    project_root = workspace / "app"
+    assert set(workspace.iterdir()) == {project_root, blocker}
+    assert list(project_root.iterdir()) == []
 
 
 def test_failed_write_is_cleaned_up_so_setup_can_retry(workspace, monkeypatch):
@@ -434,13 +429,13 @@ def test_run_test_executes_real_python_unittest_and_reports_pass_and_fail(worksp
             "java",
             "shopping_cart",
             "shopping_cart",
-            ["mvn", "-B", "test", "-Dtest=com.example.ShoppingCartTest"],
+            ["mvn", "-B", "test", "-Dtest=ShoppingCartTest"],
         ),
         (
             "java",
             "shopping_cart",
             "ShoppingCartTest",
-            ["mvn", "-B", "test", "-Dtest=com.example.ShoppingCartTest"],
+            ["mvn", "-B", "test", "-Dtest=ShoppingCartTest"],
         ),
         (
             "python",

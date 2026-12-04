@@ -381,6 +381,10 @@ def setup_project(
             encoding="utf-8"
         )
 
+    project_path = root.joinpath(f"{name}")
+    # Initilalize the project directory if it doesn't exist, but don't overwrite an existing one.
+    if not project_path.exists():
+        project_path.mkdir(parents=True, exist_ok=True)
     result = _create_missing(root, files, overwrite=False)
     if ".pre-commit-config.yaml" in files:
         result += "\nTo enable local hooks in a Git checkout, run: pre-commit install"
@@ -516,7 +520,7 @@ def run_test(
             raise FileNotFoundError(f"Test file '{destination}' does not exist.")
 
         if lang is ProjectLanguage.JAVA:
-            cmd = ["mvn", "-B", "test", f"-Dtest=com.example.{class_name}"]
+            cmd = ["mvn", "-B", "test", f"-Dtest={class_name}"]
         elif lang is ProjectLanguage.PYTHON:
             cmd = ["python3", "-B", "-m", "unittest", destination]
         else:
