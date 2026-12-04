@@ -260,9 +260,8 @@ class IPSolver(App):
                 logger.debug("Could not destroy sandbox on unmount: %s", e)
 
     def _update_clock(self) -> None:
-        self.query_one("#header_clock", Static).update(
-            datetime.now().strftime("%H:%M:%S")
-        )
+        for clock in self.query("#header_clock").results(Static):
+            clock.update(datetime.now().strftime("%H:%M:%S"))
 
     @work(thread=True)
     def check_connections(self) -> None:

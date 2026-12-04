@@ -3,9 +3,7 @@ import logging
 from enum import Enum
 from typing import Any
 
-logger = logging.getLogger(__name__)
-
-from ipsolver.defaults import tool_type_from_input
+from ipsolver.defaults import ToolType, tool_type_from_input
 from ipsolver.l1_connection_shell.provider import (
     Message,
     MessageRole,
@@ -13,6 +11,30 @@ from ipsolver.l1_connection_shell.provider import (
     SandBox,
 )
 from ipsolver.l2_tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
+
+_FINAL_ANSWER_TOOL_NAME = "final_answer"
+_FINAL_ANSWER_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": _FINAL_ANSWER_TOOL_NAME,
+        "description": (
+            "Call this tool ONLY when all requested steps and verifications are "
+            "complete and you are ready to deliver the final answer to the user."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "answer": {
+                    "type": "string",
+                    "description": "Complete final response for the user.",
+                }
+            },
+            "required": ["answer"],
+        },
+    },
+}
 
 
 class ContextLimitExceededError(Exception):
@@ -40,6 +62,11 @@ class AgentLoop:
             "You are a helpful assistant with access to tools. "
             "Use tools to inspect the filesystem, repository, or other external state. "
             "Follow each tool's declared parameter schema exactly. "
+            "Invoke tools only through the structured tool-calling interface; "
+            "never output raw XML or pseudo-tool tags such as <tool_call> in your text response. "
+            "When tools are available, never reply with plain text mid-task. "
+            "Every turn must call a tool: invoke the next action/inspection tool to make progress, "
+            "or call final_answer once you have verified all results and are certain of your answer. "
             "For tools with no parameters, send an empty argument object {}. "
             "Do not invent parameters such as args or initial_branch. "
             "If a tool reports invalid arguments, correct the arguments using its schema; "
@@ -56,14 +83,15 @@ class AgentLoop:
             "authorship or the final working-tree state. "
             "Never describe repository state, authorship, or verification as observed "
             "unless a tool result supports it. Explicitly identify unfinished or blocked steps. "
-            "Once all requested steps are complete, report the results and stop. "
+            "Once all requested steps are complete, call final_answer with the complete results. "
             "Do not repeat an identical successful call unless the user asks "
             "or there is a specific need to check changed state. "
             "Historical assistant statements may be wrong; current tool outputs take "
             "precedence over saved conversation text. "
             "Respond clearly. If the evidence is insufficient, say you don't know."
         ),
-        max_iterations: int = 8,
+        max_iterations: int = 16,
+        require_final_tool: bool = True,
     ):
         self.client = client
         self.sandbox = sandbox
@@ -71,6 +99,7 @@ class AgentLoop:
         self.default_prompt = default_prompt
         # NOTE: Default prompt is integrated into the REPL history as a system message at the start of each session.
         self.max_iterations = max_iterations
+        self.require_final_tool = require_final_tool
         # The REPL keeps the full transcript in `history`. To avoid re-summarizing it
         # every turn, remember which history was fitted and what it became.
         self._history_src: list[Message] = []
@@ -94,19 +123,59 @@ class AgentLoop:
         messages = self._working_history(history)
         # Everything from here on is the current turn: never summarized away.
         turn_start = len(messages)
-        tool_types = tool_type_from_input(user_input)
+
+        ordered_types: list[ToolType] = []
+        for tool_type in tool_type_from_input(user_input):
+            if tool_type not in ordered_types:
+                ordered_types.append(tool_type)
+
+        # Keep tool types already used in the conversation active so short follow-up
+        # prompts ("can you run that") do not lose their tool schemas mid-task.
+        tool_type_by_name: dict[str, ToolType] = {}
+        for tool_type in ToolType:
+            for schema in self.registry.get_schemas_for_tool_type(tool_type):
+                fn = schema.get("function")
+                if isinstance(fn, dict) and fn.get("name"):
+                    tool_type_by_name[str(fn["name"])] = tool_type
+
+        for msg in messages:
+            if msg.tool_name and msg.tool_name in tool_type_by_name:
+                tt = tool_type_by_name[msg.tool_name]
+                if tt not in ordered_types:
+                    ordered_types.append(tt)
+            for call in msg.tool_calls:
+                if call.name in tool_type_by_name:
+                    tt = tool_type_by_name[call.name]
+                    if tt not in ordered_types:
+                        ordered_types.append(tt)
+
         schemas: list[dict[str, Any]] = []
-        system_parts = [self.default_prompt]
+        tool_guidance: list[str] = []
 
-        for tool_type in tool_types:
+        for tool_type in ordered_types:
             schemas.extend(self.registry.get_schemas_for_tool_type(tool_type))
-            system_parts.append(f"{tool_type.value}")
+            tool_guidance.append(tool_type.value)
 
-        messages.append(
-            Message(role=MessageRole.SYSTEM, content="\n\n".join(system_parts))
-        )
+        if schemas and self.require_final_tool:
+            schemas.append(_FINAL_ANSWER_SCHEMA)
+
+        if not messages or messages[0].role is not MessageRole.SYSTEM:
+            messages.insert(
+                0, Message(role=MessageRole.SYSTEM, content=self.default_prompt)
+            )
+            turn_start += 1
+
+        if tool_guidance:
+            messages.append(
+                Message(role=MessageRole.SYSTEM, content="\n\n".join(tool_guidance))
+            )
         messages.append(Message(role=MessageRole.USER, content=user_input))
 
+        nudges = 0
+        executed_tools = False
+        last_batch_key: tuple[tuple[str, str], ...] | None = None
+        seen_batches: dict[tuple[tuple[str, str], ...], int] = {}
+        stuck_loop = False
         for iteration in range(1, self.max_iterations + 1):
             logger.debug("iteration %d/%d", iteration, self.max_iterations)
             messages, turn_start = self._fit_context(
@@ -122,7 +191,16 @@ class AgentLoop:
             messages.append(response)
 
             try:
-                decision = AgentLoop._process_agent_turn(response)
+                need_final_tool = (
+                    self.require_final_tool
+                    and bool(schemas)
+                    and nudges < 1
+                    and (not executed_tools or not response.content.strip())
+                )
+                decision = AgentLoop._process_agent_turn(
+                    response,
+                    require_final_tool=need_final_tool,
+                )
             except ContextLimitExceededError as e:
                 return Message(
                     role=MessageRole.SYSTEM,
@@ -131,22 +209,78 @@ class AgentLoop:
                 )
 
             if decision == AgentDecision.EXECUTE_TOOL:
-                messages = self._execute_tools(
-                    response, self.registry, self.sandbox, messages
+                nudges = 0
+                real_calls = tuple(
+                    tc
+                    for tc in response.tool_calls
+                    if tc.name != _FINAL_ANSWER_TOOL_NAME
+                )
+                # If the model batched real tools alongside final_answer, run the real
+                # tools first and strip final_answer from the recorded assistant turn
+                # so every remaining tool_call_id receives a matching tool response.
+                if real_calls:
+                    batch_key = tuple(
+                        (tc.name, json.dumps(tc.arguments, sort_keys=True, default=str))
+                        for tc in real_calls
+                    )
+                    seen_batches[batch_key] = seen_batches.get(batch_key, 0) + 1
+                    if batch_key == last_batch_key or seen_batches[batch_key] >= 3:
+                        logger.debug(
+                            "duplicate tool batch detected; stopping tool loop"
+                        )
+                        # Remove the unexecuted assistant tool-call message before fallback summary
+                        messages.pop()
+                        stuck_loop = True
+                        break
+                    last_batch_key = batch_key
+                    executed_tools = True
+                    response.tool_calls = real_calls
+                    messages = self._execute_tools(
+                        response, self.registry, self.sandbox, messages
+                    )
+                elif (final_msg := self._extract_final_answer(response)) is not None:
+                    return final_msg
+            elif decision == AgentDecision.CONTINUE_LOOP:
+                nudges += 1
+                messages.append(
+                    Message(
+                        role=MessageRole.USER,
+                        content=(
+                            "Do not stop with plain text yet. Call the next tool to "
+                            "continue working, or call final_answer if you are completely done."
+                        ),
+                    )
                 )
             else:  # EXIT_LOOP or ERROR: the reply is the final message
                 return response
 
-        # Out of iterations: ask once more without tools so the user gets a summary
+        # Circuit-breaker fallback: keep only final_answer bound so the model summarizes
+        # cleanly without calling more action tools or leaking raw XML tool tags.
         logger.debug("iteration limit reached, requesting a final answer")
-        messages, turn_start = self._fit_context(messages, [], turn_start, history_src)
-        return self.client.query(messages, []).unwrap_or_else(
+        fallback_schemas = (
+            [_FINAL_ANSWER_SCHEMA]
+            if (schemas and self.require_final_tool and not stuck_loop)
+            else []
+        )
+        fallback_prompt = (
+            "Tool iteration limit reached. Do not call any action tools; "
+            "call final_answer now with a summary of what you accomplished and what remains."
+            if fallback_schemas
+            else "Do not call any more tools; "
+            "summarize what you accomplished and answer the user based on the tool results."
+        )
+        messages.append(Message(role=MessageRole.USER, content=fallback_prompt))
+        messages, turn_start = self._fit_context(
+            messages, fallback_schemas, turn_start, history_src
+        )
+        final_response = self.client.query(messages, fallback_schemas).unwrap_or_else(
             lambda err: Message(
                 role=MessageRole.SYSTEM,
                 content=f"Error after {self.max_iterations} rounds ({err.error_code}): {err.reason}",
                 finish_reason="error",
             )
         )
+        return self._extract_final_answer(final_response) or final_response
 
     def _working_history(self, history: list[Message]) -> list[Message]:
         """
@@ -184,7 +318,23 @@ class AgentLoop:
         return fitted, new_turn_start
 
     @staticmethod
-    def _process_agent_turn(response: Message) -> AgentDecision:
+    def _extract_final_answer(response: Message) -> Message | None:
+        final_calls = [
+            tc for tc in response.tool_calls if tc.name == _FINAL_ANSWER_TOOL_NAME
+        ]
+        if not final_calls:
+            return None
+        answer = str(final_calls[-1].arguments.get("answer") or response.content)
+        return Message(
+            role=MessageRole.HARNESS,
+            content=answer,
+            finish_reason="stop",
+        )
+
+    @staticmethod
+    def _process_agent_turn(
+        response: Message, *, require_final_tool: bool = False
+    ) -> AgentDecision:
         """
         Processes the agent's response and determines the next action.
 
@@ -202,6 +352,11 @@ class AgentLoop:
         # Check for finish_reason in the response to determine if the loop should exit
         match finish_reason:
             case "stop" | "load":
+                if require_final_tool:
+                    logger.debug(
+                        "no tool called while final_answer is active; continuing"
+                    )
+                    return AgentDecision.CONTINUE_LOOP
                 logger.debug("loop exit trigger sent")
                 return AgentDecision.EXIT_LOOP
             case "length":

@@ -309,6 +309,14 @@ def test_shape(schema: dict[str, object]) -> None:
     validate(schema, TOOL_SHAPE)
 
 
+@pytest.mark.parametrize("schema", SCHEMAS, ids=SCHEMA_IDS)
+def test_schemas_omit_redundant_titles(schema: dict[str, object]) -> None:
+    parameters = schema["function"]["parameters"]
+    assert "title" not in parameters
+    for definition in parameters["properties"].values():
+        assert "title" not in definition
+
+
 def test_schema_names_are_unique():
     assert len(SCHEMA_IDS) == len(set(SCHEMA_IDS))
 
