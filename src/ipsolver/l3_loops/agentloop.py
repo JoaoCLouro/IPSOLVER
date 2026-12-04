@@ -90,7 +90,7 @@ class AgentLoop:
             "precedence over saved conversation text. "
             "Respond clearly. If the evidence is insufficient, say you don't know."
         ),
-        max_iterations: int = 8,
+        max_iterations: int = 16,
         require_final_tool: bool = True,
     ):
         self.client = client
@@ -190,7 +190,7 @@ class AgentLoop:
                 decision = AgentLoop._process_agent_turn(
                     response,
                     require_final_tool=(
-                        self.require_final_tool and bool(schemas) and nudges < 1
+                        self.require_final_tool and bool(schemas) and nudges < 2
                     ),
                 )
             except ContextLimitExceededError as e:
@@ -207,11 +207,6 @@ class AgentLoop:
                     for tc in response.tool_calls
                     if tc.name != _FINAL_ANSWER_TOOL_NAME
                 )
-                final_calls = [
-                    tc
-                    for tc in response.tool_calls
-                    if tc.name == _FINAL_ANSWER_TOOL_NAME
-                ]
                 # If the model batched real tools alongside final_answer, run the real
                 # tools first and strip final_answer from the recorded assistant turn
                 # so every remaining tool_call_id receives a matching tool response.
@@ -220,15 +215,8 @@ class AgentLoop:
                     messages = self._execute_tools(
                         response, self.registry, self.sandbox, messages
                     )
-                elif final_calls:
-                    answer = str(
-                        final_calls[-1].arguments.get("answer") or response.content
-                    )
-                    return Message(
-                        role=MessageRole.HARNESS,
-                        content=answer,
-                        finish_reason="stop",
-                    )
+                elif (final_msg := self._extract_final_answer(response)) is not None:
+                    return final_msg
             elif decision == AgentDecision.CONTINUE_LOOP:
                 nudges += 1
                 messages.append(
@@ -243,25 +231,31 @@ class AgentLoop:
             else:  # EXIT_LOOP or ERROR: the reply is the final message
                 return response
 
-        # Out of iterations: ask once more without tools so the user gets a summary
+        # Circuit-breaker fallback: keep only final_answer bound so the model summarizes
+        # cleanly without calling more action tools or leaking raw XML tool tags.
         logger.debug("iteration limit reached, requesting a final answer")
-        messages.append(
-            Message(
-                role=MessageRole.USER,
-                content=(
-                    "Tool iteration limit reached. Do not call any more tools; "
-                    "summarize what you accomplished and what remains."
-                ),
-            )
+        fallback_schemas = (
+            [_FINAL_ANSWER_SCHEMA] if (schemas and self.require_final_tool) else []
         )
-        messages, turn_start = self._fit_context(messages, [], turn_start, history_src)
-        return self.client.query(messages, []).unwrap_or_else(
+        fallback_prompt = (
+            "Tool iteration limit reached. Do not call any action tools; "
+            "call final_answer now with a summary of what you accomplished and what remains."
+            if fallback_schemas
+            else "Tool iteration limit reached. Do not call any more tools; "
+            "summarize what you accomplished and what remains."
+        )
+        messages.append(Message(role=MessageRole.USER, content=fallback_prompt))
+        messages, turn_start = self._fit_context(
+            messages, fallback_schemas, turn_start, history_src
+        )
+        final_response = self.client.query(messages, fallback_schemas).unwrap_or_else(
             lambda err: Message(
                 role=MessageRole.SYSTEM,
                 content=f"Error after {self.max_iterations} rounds ({err.error_code}): {err.reason}",
                 finish_reason="error",
             )
         )
+        return self._extract_final_answer(final_response) or final_response
 
     def _working_history(self, history: list[Message]) -> list[Message]:
         """
@@ -297,6 +291,20 @@ class AgentLoop:
         self._history_src = history_src
         self._history_fit = fitted[:new_turn_start]
         return fitted, new_turn_start
+
+    @staticmethod
+    def _extract_final_answer(response: Message) -> Message | None:
+        final_calls = [
+            tc for tc in response.tool_calls if tc.name == _FINAL_ANSWER_TOOL_NAME
+        ]
+        if not final_calls:
+            return None
+        answer = str(final_calls[-1].arguments.get("answer") or response.content)
+        return Message(
+            role=MessageRole.HARNESS,
+            content=answer,
+            finish_reason="stop",
+        )
 
     @staticmethod
     def _process_agent_turn(
