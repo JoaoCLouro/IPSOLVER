@@ -3,9 +3,7 @@ import logging
 from enum import Enum
 from typing import Any
 
-logger = logging.getLogger(__name__)
-
-from ipsolver.defaults import tool_type_from_input
+from ipsolver.defaults import ToolType, tool_type_from_input
 from ipsolver.l1_connection_shell.provider import (
     Message,
     MessageRole,
@@ -13,6 +11,8 @@ from ipsolver.l1_connection_shell.provider import (
     SandBox,
 )
 from ipsolver.l2_tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
 
 
 class ContextLimitExceededError(Exception):
@@ -40,6 +40,8 @@ class AgentLoop:
             "You are a helpful assistant with access to tools. "
             "Use tools to inspect the filesystem, repository, or other external state. "
             "Follow each tool's declared parameter schema exactly. "
+            "Invoke tools only through the structured tool-calling interface; "
+            "never output raw XML or pseudo-tool tags such as <tool_call> in your text response. "
             "For tools with no parameters, send an empty argument object {}. "
             "Do not invent parameters such as args or initial_branch. "
             "If a tool reports invalid arguments, correct the arguments using its schema; "
@@ -94,17 +96,49 @@ class AgentLoop:
         messages = self._working_history(history)
         # Everything from here on is the current turn: never summarized away.
         turn_start = len(messages)
-        tool_types = tool_type_from_input(user_input)
+
+        ordered_types: list[ToolType] = []
+        for tool_type in tool_type_from_input(user_input):
+            if tool_type not in ordered_types:
+                ordered_types.append(tool_type)
+
+        # Keep tool types already used in the conversation active so short follow-up
+        # prompts ("can you run that") do not lose their tool schemas mid-task.
+        tool_type_by_name: dict[str, ToolType] = {}
+        for tool_type in ToolType:
+            for schema in self.registry.get_schemas_for_tool_type(tool_type):
+                fn = schema.get("function")
+                if isinstance(fn, dict) and fn.get("name"):
+                    tool_type_by_name[str(fn["name"])] = tool_type
+
+        for msg in messages:
+            if msg.tool_name and msg.tool_name in tool_type_by_name:
+                tt = tool_type_by_name[msg.tool_name]
+                if tt not in ordered_types:
+                    ordered_types.append(tt)
+            for call in msg.tool_calls:
+                if call.name in tool_type_by_name:
+                    tt = tool_type_by_name[call.name]
+                    if tt not in ordered_types:
+                        ordered_types.append(tt)
+
         schemas: list[dict[str, Any]] = []
-        system_parts = [self.default_prompt]
+        tool_guidance: list[str] = []
 
-        for tool_type in tool_types:
+        for tool_type in ordered_types:
             schemas.extend(self.registry.get_schemas_for_tool_type(tool_type))
-            system_parts.append(f"{tool_type.value}")
+            tool_guidance.append(tool_type.value)
 
-        messages.append(
-            Message(role=MessageRole.SYSTEM, content="\n\n".join(system_parts))
-        )
+        if not messages or messages[0].role is not MessageRole.SYSTEM:
+            messages.insert(
+                0, Message(role=MessageRole.SYSTEM, content=self.default_prompt)
+            )
+            turn_start += 1
+
+        if tool_guidance:
+            messages.append(
+                Message(role=MessageRole.SYSTEM, content="\n\n".join(tool_guidance))
+            )
         messages.append(Message(role=MessageRole.USER, content=user_input))
 
         for iteration in range(1, self.max_iterations + 1):
@@ -139,6 +173,15 @@ class AgentLoop:
 
         # Out of iterations: ask once more without tools so the user gets a summary
         logger.debug("iteration limit reached, requesting a final answer")
+        messages.append(
+            Message(
+                role=MessageRole.USER,
+                content=(
+                    "Tool iteration limit reached. Do not call any more tools; "
+                    "summarize what you accomplished and what remains."
+                ),
+            )
+        )
         messages, turn_start = self._fit_context(messages, [], turn_start, history_src)
         return self.client.query(messages, []).unwrap_or_else(
             lambda err: Message(

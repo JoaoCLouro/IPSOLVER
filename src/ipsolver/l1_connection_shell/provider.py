@@ -7,6 +7,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -40,6 +41,117 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CONTEXT_LENGTH = 8192
 _MAX_FALLBACK_MODELS = 2  # maximum number of fallback models to try for OpenRouter
+
+_XML_TOOL_BLOCK_RE = re.compile(
+    r"<(?:[\w-]+:)?tool_call>\s*(.*?)\s*</(?:[\w-]+:)?tool_call>",
+    re.DOTALL,
+)
+_XML_INVOKE_RE = re.compile(
+    r'<invoke\s+name="([^"]+)">(.*?)</invoke>',
+    re.DOTALL,
+)
+_XML_INVOKE_PARAM_RE = re.compile(
+    r'<parameter\s+name="([^"]+)">(.*?)</parameter>',
+    re.DOTALL,
+)
+_XML_FUNC_RE = re.compile(r"<function=([^>\s]+)>")
+_XML_FUNC_PARAM_RE = re.compile(
+    r"<parameter=([^>\s]+)>\s*(.*?)\s*</parameter>",
+    re.DOTALL,
+)
+
+
+def _coerce_xml_arg(raw: str, prop_schema: Any) -> object:
+    """Coerces stringified XML parameter values to match the JSON schema's scalar type."""
+    if isinstance(prop_schema, dict):
+        expected = prop_schema.get("type")
+        if expected == "boolean":
+            low = raw.lower()
+            if low == "true":
+                return True
+            if low == "false":
+                return False
+        elif expected == "integer":
+            try:
+                return int(raw)
+            except ValueError:
+                pass
+        elif expected == "number":
+            try:
+                return float(raw)
+            except ValueError:
+                pass
+    return raw
+
+
+def _extract_xml_tool_calls(
+    content: str, tool_schemas: Sequence[dict[str, object]]
+) -> tuple[str, tuple[ToolCall, ...]]:
+    """Recovers tool calls when an upstream provider leaks XML tool tags into `content`."""
+    props_by_name: dict[str, dict[str, Any]] = {}
+    for schema in tool_schemas:
+        fn = schema.get("function")
+        if isinstance(fn, dict) and fn.get("name"):
+            params = fn.get("parameters")
+            props = params.get("properties") if isinstance(params, dict) else None
+            props_by_name[str(fn["name"])] = props if isinstance(props, dict) else {}
+
+    if not props_by_name:
+        return content, ()
+
+    extracted: list[ToolCall] = []
+
+    def _replace(match: re.Match[str]) -> str:
+        body = match.group(1)
+
+        if body.startswith("{"):
+            try:
+                parsed = json.loads(body)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, dict):
+                name = str(parsed.get("name") or "")
+                raw_args = parsed.get("arguments", {})
+                if isinstance(raw_args, str):
+                    try:
+                        raw_args = json.loads(raw_args)
+                    except ValueError:
+                        raw_args = None
+                if name in props_by_name and isinstance(raw_args, dict):
+                    extracted.append(
+                        ToolCall(name, dict(raw_args), id=f"xml_call_{len(extracted)}")
+                    )
+                    return ""
+
+        invokes = list(_XML_INVOKE_RE.finditer(body))
+        if invokes and all(m.group(1) in props_by_name for m in invokes):
+            for inv in invokes:
+                name = inv.group(1)
+                props = props_by_name[name]
+                args: dict[str, object] = {
+                    p.group(1): _coerce_xml_arg(
+                        p.group(2).strip(), props.get(p.group(1))
+                    )
+                    for p in _XML_INVOKE_PARAM_RE.finditer(inv.group(2))
+                }
+                extracted.append(ToolCall(name, args, id=f"xml_call_{len(extracted)}"))
+            return ""
+
+        func = _XML_FUNC_RE.search(body)
+        if func and func.group(1) in props_by_name:
+            name = func.group(1)
+            props = props_by_name[name]
+            args = {
+                p.group(1): _coerce_xml_arg(p.group(2).strip(), props.get(p.group(1)))
+                for p in _XML_FUNC_PARAM_RE.finditer(body)
+            }
+            extracted.append(ToolCall(name, args, id=f"xml_call_{len(extracted)}"))
+            return ""
+
+        return match.group(0)
+
+    cleaned = _XML_TOOL_BLOCK_RE.sub(_replace, content).strip()
+    return cleaned, tuple(extracted)
 
 
 def _env_int(name: str, default: int) -> int:
@@ -1020,16 +1132,21 @@ class Provider:
             )
 
         final = collector[-1]
+        content = "".join(c.message.content or "" for c in collector)
+        tool_calls = tuple(
+            ToolCall(tc.function.name, dict(tc.function.arguments))
+            for c in collector
+            for tc in (c.message.tool_calls or ())
+        )
+        if not tool_calls and tool_schemas and "<" in content:
+            content, tool_calls = _extract_xml_tool_calls(content, tool_schemas)
+
         return QueryResult(
-            "".join(c.message.content or "" for c in collector),
+            content,
             HTTPStatus.OK.value,
             "",
             MessageRole.HARNESS,
-            tool_calls=tuple(
-                ToolCall(tc.function.name, dict(tc.function.arguments))
-                for c in collector
-                for tc in (c.message.tool_calls or ())
-            ),
+            tool_calls=tool_calls,
             thinking="".join(c.message.thinking or "" for c in collector) or None,
             prompt_tokens=final.prompt_eval_count or 0,
             completion_tokens=final.eval_count or 0,
@@ -1124,6 +1241,10 @@ class Provider:
                 )
                 for tc in (message.get("tool_calls") or ())
             )
+            # If the model returned XML tool calls in the `content` field,
+            # extract them into structured ToolCall objects.
+            if not tool_calls and tool_schemas and "<" in content:
+                content, tool_calls = _extract_xml_tool_calls(content, tool_schemas)
 
             if not content.strip() and not tool_calls:
                 last_error = QueryResult(
