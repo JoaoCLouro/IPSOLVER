@@ -327,7 +327,7 @@ def run_test(
             raise FileNotFoundError(f"Test file '{destination}' does not exist.")
 
         if lang is ProjectLanguage.JAVA:
-            cmd = ["mvn", "-B", "-o", "test", f"-Dtest=com.example.{class_name}"]
+            cmd = ["mvn", "-B", "test", f"-Dtest=com.example.{class_name}"]
         elif lang is ProjectLanguage.PYTHON:
             cmd = ["python3", "-B", "-m", "unittest", destination]
         else:

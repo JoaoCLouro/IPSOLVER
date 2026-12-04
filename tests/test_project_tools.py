@@ -430,13 +430,13 @@ def test_run_test_executes_real_python_unittest_and_reports_pass_and_fail(worksp
             "java",
             "shopping_cart",
             "shopping_cart",
-            ["mvn", "-B", "-o", "test", "-Dtest=com.example.ShoppingCartTest"],
+            ["mvn", "-B", "test", "-Dtest=com.example.ShoppingCartTest"],
         ),
         (
             "java",
             "shopping_cart",
             "ShoppingCartTest",
-            ["mvn", "-B", "-o", "test", "-Dtest=com.example.ShoppingCartTest"],
+            ["mvn", "-B", "test", "-Dtest=com.example.ShoppingCartTest"],
         ),
         (
             "python",
