@@ -674,3 +674,61 @@ def test_node_success_keeps_passing_names_and_totals():
     assert project._condense_node_output(log, passed=True) == (
         "ok 1 - greet\n# tests 1\n# pass 1\n# fail 0"
     )
+
+
+def test_setup_project_normalizes_camelcase_name(workspace):
+    setup_project(language="java", name="MyCalcApp", component="template")
+
+    pom = ET.parse(workspace / "pom.xml")
+    assert pom.findtext("{*}artifactId") == "my-calc-app"
+
+
+def test_run_test_finds_unique_subdirectory_java_project_when_path_omitted(
+    workspace, monkeypatch
+):
+    setup_project(language="java", name="calc", path="calc", component="template")
+    recorded: dict[str, object] = {}
+
+    def fake_run(cmd, *, cwd, capture_output, text, timeout, check):
+        recorded["cmd"] = cmd
+        recorded["cwd"] = cwd
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout="[INFO] BUILD SUCCESS\n", stderr=""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    status, output = dispatch(registry, "run_test", {"language": "java"})
+
+    assert status == HTTPStatus.OK, output
+    assert recorded["cwd"] == workspace / "calc"
+    assert recorded["cmd"] == ["mvn", "-B", "test"]
+
+
+def test_run_test_rejects_ambiguous_subdirectory_projects_without_path(workspace):
+    setup_project(language="java", name="a", path="proj-a", component="template")
+    setup_project(language="java", name="b", path="proj-b", component="template")
+
+    status, message = dispatch(registry, "run_test", {"language": "java"})
+
+    assert status == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "Multiple pom.xml projects found" in message
+    assert "proj-a" in message and "proj-b" in message
+
+
+def test_maven_fatal_pom_error_is_preserved_and_hinted(workspace, monkeypatch):
+    pom_error = (
+        "[ERROR] [ERROR] Some problems were encountered while processing the POMs:\n"
+        "[FATAL] Non-parseable POM /workspace/pom.xml: end tag name </project> "
+        "expected @ line 5, column 3\n"
+    )
+
+    def fake_run(cmd, *, cwd, capture_output, text, timeout, check):
+        return subprocess.CompletedProcess(cmd, 1, stdout=pom_error, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    status, output = dispatch(registry, "run_test", {"language": "java"})
+
+    assert status == HTTPStatus.OK
+    assert "Status: FAILED (exit 1)" in output
+    assert "Non-parseable POM" in output
+    assert "setup_project(language='java'" in output

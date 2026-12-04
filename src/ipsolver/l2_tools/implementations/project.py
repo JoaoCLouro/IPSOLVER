@@ -58,8 +58,12 @@ def _condense_maven_output(output: str, passed: bool) -> str:
         blocks: list[list[str]] = []
         current: list[str] | None = None
         for line in lines:
-            is_error = line.startswith("[ERROR]")
-            body = line.removeprefix("[ERROR]") if is_error else line
+            is_error = line.startswith(("[ERROR]", "[FATAL]"))
+            body = (
+                line.removeprefix("[ERROR]").removeprefix("[FATAL]")
+                if is_error
+                else line
+            )
             indented = body.startswith("  ") and bool(body.strip())
             if is_error and not indented:
                 text = body.strip()
@@ -77,7 +81,10 @@ def _condense_maven_output(output: str, passed: bool) -> str:
         errors: list[str] = []
         goal_failures: list[str] = []
         for block in blocks:
-            key = tuple(item.removeprefix("[ERROR]").strip() for item in block)
+            key = tuple(
+                item.removeprefix("[ERROR]").removeprefix("[FATAL]").strip()
+                for item in block
+            )
             if key in seen:
                 continue
             seen.add(key)
@@ -192,6 +199,17 @@ def _test_relative_path(language: ProjectLanguage, subject: str) -> tuple[str, s
     return f"test/{stem}.test.js", ""
 
 
+def _normalize_project_name(name: str) -> str:
+    """Normalize valid CamelCase/mixed-case project names to lowercase kebab-case."""
+    cleaned = name.strip()
+    if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9]*(?:[-_][a-zA-Z0-9]+)*", cleaned):
+        raise ValueError(
+            "Use a project name starting with a letter, with letters or digits "
+            "separated by optional hyphens or underscores."
+        )
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", cleaned).lower()
+
+
 def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str | bytes]:
     """
     Returns a dictionary of relative file paths to their content for the starter files
@@ -199,11 +217,7 @@ def _starter_files(language: ProjectLanguage, name: str) -> dict[str, str | byte
     template directory and any placeholders are replaced with the provided project name.
     If the file is not valid UTF-8, it is returned as bytes.
     """
-    if not re.fullmatch(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*", name):
-        raise ValueError(
-            "Use a project name starting with a lowercase letter, with lowercase "
-            "letters or digits separated by optional hyphens or underscores."
-        )
+    name = _normalize_project_name(name)
 
     # E.g. a project named "my-app" keeps that name in its manifest and imports as "my_app" in Python
     module = name.replace("-", "_")
@@ -338,10 +352,12 @@ def setup_project(
         ),
     ] = "all",
 ) -> str:
-    """Create missing project files, preserving existing files and reporting which were kept.
+    """Scaffold a new Java, Python, or JavaScript project from the built-in templates.
 
-    Use the repository root so GitHub discovers the workflow. CI runs pre-commit and
-    the language checks on pushes and pull requests. The sandbox Git tools bypass hooks.
+    Always call this tool instead of write_file to generate pom.xml, pyproject.toml,
+    package.json, starter source, tests, pre-commit hooks, and GitHub Actions CI,
+    preserving any existing files. Use the repository root so GitHub discovers the
+    workflow; the sandbox Git tools bypass local hooks.
     """
     if component not in ("all", "template", "pre-commit", "ci"):
         raise ValueError("Choose a component: all, template, pre-commit, or ci.")
@@ -419,6 +435,52 @@ def write_project_test(
     return _create_missing(root, {destination: content}, overwrite=overwrite)
 
 
+_PROJECT_MANIFESTS: dict[ProjectLanguage, str] = {
+    ProjectLanguage.JAVA: "pom.xml",
+    ProjectLanguage.PYTHON: "pyproject.toml",
+    ProjectLanguage.JAVASCRIPT: "package.json",
+}
+
+
+def _resolve_test_project_root(
+    root: Path, lang: ProjectLanguage, path: str, destination: str = ""
+) -> Path:
+    """Locate a unique subdirectory project when `path` is omitted ('.')."""
+    if path.strip() not in ("", "."):
+        return root
+    manifest = _PROJECT_MANIFESTS[lang]
+    if (root / manifest).is_file() or (destination and (root / destination).is_file()):
+        return root
+
+    candidates = [
+        p.parent
+        for p in sorted(root.rglob(manifest))
+        if _IGNORED_TEMPLATE_PARTS.isdisjoint(p.parts)
+        and ".git" not in p.parts
+        and ".venv" not in p.parts
+    ]
+    if destination:
+        matching = [c for c in candidates if (c / destination).is_file()]
+        if matching:
+            candidates = matching
+        elif not candidates:
+            candidates = [
+                d
+                for d in sorted(root.iterdir())
+                if d.is_dir()
+                and not d.name.startswith(".")
+                and (d / destination).is_file()
+            ]
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        found = ", ".join(c.relative_to(root).as_posix() for c in candidates)
+        raise FileNotFoundError(
+            f"Multiple {manifest} projects found ({found}); specify 'path'."
+        )
+    return root
+
+
 @registry.register(ToolType.PROJECT)
 def run_test(
     language: Annotated[
@@ -449,6 +511,7 @@ def run_test(
     if name.strip():
         subject = _validate_test_subject(name)
         destination, class_name = _test_relative_path(lang, subject)
+        root = _resolve_test_project_root(root, lang, path, destination)
         if not (root / destination).is_file():
             raise FileNotFoundError(f"Test file '{destination}' does not exist.")
 
@@ -459,6 +522,7 @@ def run_test(
         else:
             cmd = ["node", "--test", destination]
     else:
+        root = _resolve_test_project_root(root, lang, path)
         if lang is ProjectLanguage.JAVA:
             cmd = ["mvn", "-B", "test"]
         elif lang is ProjectLanguage.PYTHON:
@@ -487,6 +551,15 @@ def run_test(
     )
     if lang is ProjectLanguage.JAVA:
         output = _condense_maven_output(output, completed.returncode == 0)
+        if completed.returncode != 0 and (
+            not (root / "pom.xml").is_file()
+            or "there is no POM" in output
+            or "Non-parseable POM" in output
+        ):
+            output = (
+                f"{output}\nHint: Ensure 'path' points to the directory containing a "
+                "valid pom.xml, or scaffold one with setup_project(language='java', ...)."
+            ).strip()
     elif lang is ProjectLanguage.JAVASCRIPT:
         output = _condense_node_output(output, completed.returncode == 0)
     status = (

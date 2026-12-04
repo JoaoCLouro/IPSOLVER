@@ -131,3 +131,23 @@ def test_file_and_directory_prompts_only_select_files(prompt):
 
 def test_snake_case_tool_names_still_match_their_type():
     assert tool_type_from_input("Call git_status") == [ToolType.GIT]
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Create a new Java app",
+        "Create a Python package",
+        "Create a calculator in Java",
+        "Run mvn test",
+    ],
+)
+def test_java_and_python_project_and_maven_prompts_offer_project_first(prompt):
+    selected = tool_type_from_input(prompt)
+
+    assert selected[0] is ToolType.PROJECT
+
+
+def test_file_and_script_prompts_with_language_do_not_trigger_project_scaffolding():
+    assert tool_type_from_input("Create a JavaScript file") == [ToolType.FILES]
+    assert ToolType.PROJECT not in tool_type_from_input("Run a Python script")
