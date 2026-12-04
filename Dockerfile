@@ -95,7 +95,7 @@ RUN UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-editable
 # Pre-warm Maven local repository with JUnit Jupiter & Surefire plugins for offline sandbox execution
 RUN mkdir -p /tmp/mvn-warmup /opt/m2 \
  && cp -r /opt/harness-src/src/ipsolver/l2_tools/implementations/project_templates/java/. /tmp/mvn-warmup/ \
- && mvn -B -f /tmp/mvn-warmup/pom.xml -Dmaven.repo.local=/opt/m2 test-compile dependency:go-offline \
+ && mvn -B -f /tmp/mvn-warmup/pom.xml -Dmaven.repo.local=/opt/m2 test dependency:go-offline \
  && rm -rf /tmp/mvn-warmup \
  && chmod -R a+rX /opt/m2
 
@@ -111,7 +111,8 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     UV_OFFLINE=1 \
     UV_CACHE_DIR=/tmp/uv-cache \
     RUFF_CACHE_DIR=/tmp/ruff-cache \
-    MAVEN_OPTS="-Dmaven.repo.local=/opt/m2"
+    MAVEN_ARGS="-o" \
+    MAVEN_OPTS="-Xmx512m -XX:ActiveProcessorCount=2 -Dmaven.repo.local=/opt/m2"
 USER sandbox
 WORKDIR /workspace
 EXPOSE 8080

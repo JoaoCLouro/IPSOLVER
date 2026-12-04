@@ -130,6 +130,8 @@ services:
       - GIT_COMMITTER_EMAIL=${GIT_COMMITTER_EMAIL:-sandbox@localhost}
       - GIT_PASSWORD=${GIT_PASSWORD:-}
       - IPSOLVER_NO_UI=${IPSOLVER_NO_UI:-0}
+      - MAVEN_ARGS=-o
+      - MAVEN_OPTS=-Xmx512m -XX:ActiveProcessorCount=2 -Dmaven.repo.local=/opt/m2
     networks:
       - exec
     read_only: true
