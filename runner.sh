@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Builds the images and opens an interactive harness session.
-# Usage: ./runner.sh [run [MODE]|build|logs|down|export]
+# Usage: ./runner.sh [run [MODE]|build|logs [FILE]|down|export]
 #   run [MODE]  build and open a session. MODE selects the provider and is one
 #               of the aliases in provider.py: local, ollama, cloud or openrouter.
 #               If omitted, falls back to MODE in the environment / .env (default: local).
 #   build       build the images without running
-#   logs        follow the logs of all containers
+#   logs [FILE] follow timestamped logs of all containers, or export them to FILE
 #   down        stop the stack (the model and workspace volumes are kept)
 #   export      export the sandbox workspace on the host and push to remote
 # No argument means `run`.
@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"  # so the compose file, .env and config/ resolve
 
 die() { echo "runner.sh: $*" >&2; exit 1; } # Print an error message and exit
-usage() { die "usage: $0 [run [local|ollama|cloud|openrouter]|build|logs|down|export]"; }   # Print usage and exit
+usage() { die "usage: $0 [run [local|ollama|cloud|openrouter]|build|logs [FILE]|down|export]"; }   # Print usage and exit
 
 command -v docker >/dev/null || die "docker is not installed or not on the PATH"
 docker info >/dev/null 2>&1 || die "cannot reach the Docker daemon (is it running, and are you in the docker group?)"
@@ -30,7 +30,7 @@ fi
 
 command="${1:-run}"
 
-# Only `run` takes a second argument (unless extra flags are passed)
+# Only `run` and `logs` take a second argument (unless extra flags are passed)
 if [ "$#" -gt 3 ] || { [ "$#" -gt 2 ] && [ "$command" != "run" ]; }; then
   usage
 fi
@@ -76,7 +76,15 @@ case "$command" in
     fi
     ;;
   build)  "${compose[@]}" build sandbox app ;; # build the images without running
-  logs)   exec "${compose[@]}" logs -f ;;      # follow the logs of all containers
+  logs)
+    if [ -n "${2:-}" ]; then
+      mkdir -p "$(dirname "$2")"
+      "${compose[@]}" logs --timestamps --no-color > "$2"
+      echo "runner.sh: exported logs to $2" >&2
+    else
+      exec "${compose[@]}" logs -f --timestamps
+    fi
+    ;;
   down)   exec "${compose[@]}" down ;;         # volumes (models and workspace) are kept
   export)
     if command -v uv >/dev/null 2>&1; then
