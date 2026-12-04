@@ -22,6 +22,127 @@ _IGNORED_TEMPLATE_PARTS = frozenset(
 )
 
 
+# Maven boilerplate that never helps the model fix a failure.
+_MAVEN_NOISE = (
+    "-> [Help",
+    "[Help 1]",
+    "To see the full stack trace",
+    "Re-run Maven",
+    "For more information about the errors",
+    "COMPILATION ERROR",
+    "See dump files",
+)
+_MAVEN_FALLBACK_LINES = 30
+
+
+def _condense_maven_output(output: str, passed: bool) -> str:
+    """
+    Reduce Maven's verbose log to what is needed to act on it.
+
+    On success only the test summary and build status are kept. On failure the
+    error blocks are kept (each with its indented continuation lines such as
+    'symbol:' and 'location:'), minus help boilerplate and the second copy of
+    every error that Maven repeats in its final goal-failure summary. If nothing
+    recognisable is found, the tail of the raw output is returned instead so no
+    information is hidden.
+    """
+    lines = output.splitlines()
+
+    if passed:
+        kept = [
+            line
+            for line in lines
+            if "Tests run:" in line or "BUILD" in line or "No tests" in line
+        ]
+    else:
+        blocks: list[list[str]] = []
+        current: list[str] | None = None
+        for line in lines:
+            is_error = line.startswith("[ERROR]")
+            body = line.removeprefix("[ERROR]") if is_error else line
+            indented = body.startswith("  ") and bool(body.strip())
+            if is_error and not indented:
+                text = body.strip()
+                noisy = text.startswith(_MAVEN_NOISE)
+                line = re.sub(r"\s*-> \[Help \d+\]$", "", line)
+                current = [line] if text and not noisy else None
+                if current is not None:
+                    blocks.append(current)
+            elif indented and current is not None:
+                current.append(line)
+            else:
+                current = None
+
+        seen: set[tuple[str, ...]] = set()
+        errors: list[str] = []
+        goal_failures: list[str] = []
+        for block in blocks:
+            key = tuple(item.removeprefix("[ERROR]").strip() for item in block)
+            if key in seen:
+                continue
+            seen.add(key)
+            target = (
+                goal_failures if key[0].startswith("Failed to execute goal") else errors
+            )
+            target.extend(block)
+        # The goal-failure line only matters when nothing more specific was reported,
+        # e.g. an unresolvable artifact or a plugin error.
+        kept = errors or goal_failures
+
+    if not kept:
+        kept = lines[-_MAVEN_FALLBACK_LINES:]
+    return "\n".join(kept)
+
+
+_NODE_SUMMARY = re.compile(r"# (tests|pass|fail)\b")
+_NODE_BOOKKEEPING = re.compile(
+    r"# (Subtest:|tests\b|suites\b|pass\b|fail\b|cancelled\b|skipped\b|todo\b|duration_ms\b)"
+)
+
+
+def _condense_node_output(output: str, passed: bool) -> str:
+    """
+    Reduce node:test's TAP output to what is needed to act on it.
+
+    On success only the passing test names and the totals are kept. On failure each
+    failing test keeps its name, location and error message, while the stack trace,
+    timings and the other YAML bookkeeping are dropped. Other '# ' comment lines are
+    kept because node reports a test file's stderr (e.g. syntax errors) that way. If
+    nothing recognisable is found, the tail of the raw output is returned instead.
+    """
+    lines = output.splitlines()
+    summary = [line for line in lines if _NODE_SUMMARY.match(line)]
+
+    if passed:
+        kept = [line for line in lines if line.startswith("ok ")] + summary
+    else:
+        kept = []
+        in_error = False
+        error_indent = 0
+        for line in lines:
+            text = line.strip()
+            indent = len(line) - len(line.lstrip())
+            if text.startswith(("not ok ", "location:")):
+                kept.append(line)
+                in_error = False
+            elif text.startswith("error:"):
+                kept.append(re.sub(r"\s*\|-?$", "", line))
+                in_error, error_indent = True, indent
+            elif in_error and (not text or indent > error_indent):
+                # Blank lines inside an error message neither end it nor are kept.
+                if text:
+                    kept.append(line)
+            else:
+                in_error = False
+                if line.startswith("# ") and not _NODE_BOOKKEEPING.match(line):
+                    kept.append(line)
+        kept += summary
+
+    if not kept:
+        kept = lines[-_MAVEN_FALLBACK_LINES:]
+    return "\n".join(kept)
+
+
 class ProjectLanguage(StrEnum):
     JAVA = "java"
     PYTHON = "python"
@@ -283,7 +404,12 @@ def write_project_test(
         ),
     ] = False,
 ) -> str:
-    """Add or update a test in a scaffolded project, choosing its directory and filename automatically."""
+    """Add or update a test in a scaffolded project, choosing its directory and filename automatically.
+
+    Read the source file under test first and call its API exactly as defined (static
+    vs instance methods, constructors, parameter types), and import everything the
+    test uses (e.g. every JUnit assertion).
+    """
     lang = _project_language(language)
     subject = _validate_test_subject(name)
     if not content.strip():
@@ -359,6 +485,10 @@ def run_test(
     output = "\n".join(
         part.strip() for part in (completed.stdout, completed.stderr) if part.strip()
     )
+    if lang is ProjectLanguage.JAVA:
+        output = _condense_maven_output(output, completed.returncode == 0)
+    elif lang is ProjectLanguage.JAVASCRIPT:
+        output = _condense_node_output(output, completed.returncode == 0)
     status = (
         "PASSED"
         if completed.returncode == 0

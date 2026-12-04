@@ -33,6 +33,7 @@ def test_java_template_creates_a_maven_project_in_the_requested_directory(worksp
         if dep.findtext("{*}scope") == "test"
     ]
     assert (root / "src/main/java/com/example/App.java").is_file()
+    assert (root / "src/test/java/com/example/AppTest.java").is_file()
     assert not (root / HOOKS).exists()
     assert not (root / WORKFLOW).exists()
     assert not (workspace / "pom.xml").exists()
@@ -47,7 +48,9 @@ def test_python_template_keeps_the_distribution_name_and_creates_an_importable_p
     assert manifest["project"]["name"] == "my-app"
     package = workspace / "src/my_app/__init__.py"
     assert "my-app" in package.read_text()
-    assert (workspace / "tests/.gitkeep").is_file()
+    sample = workspace / "tests/test_my_app.py"
+    assert sample.is_file()
+    assert "my-app" in sample.read_text()
 
 
 @pytest.mark.parametrize(
@@ -71,7 +74,8 @@ def test_javascript_setup_places_the_manifest_at_the_requested_root(
     assert manifest["name"] == "app"
     assert manifest["main"] == "src/index.js"
     assert (root / manifest["main"]).is_file()
-    assert (root / "test/.gitkeep").is_file()
+    sample = root / "test/index.test.js"
+    assert "Hello from app!" in sample.read_text()
     assert (root / HOOKS).is_file()
     assert (root / WORKFLOW).is_file()
     assert list(workspace.rglob("package.json")) == [root / "package.json"]
@@ -542,3 +546,131 @@ def test_run_test_handles_timeout_and_missing_runner(workspace, monkeypatch):
     status, message = dispatch(registry, "run_test", {"language": "java"})
     assert status == HTTPStatus.UNPROCESSABLE_ENTITY
     assert "Test runner 'mvn' is not installed" in message
+
+
+# ------------------------------------------------------------------
+# Output condensing
+# ------------------------------------------------------------------
+
+MAVEN_COMPILE_FAILURE = """\
+[INFO] Recompiling the module because of changed source code.
+[ERROR] COMPILATION ERROR :
+[ERROR] /w/CounterTest.java:[10,28] non-static method add(int,int) cannot be referenced
+[ERROR] /w/CounterTest.java:[25,9] cannot find symbol
+  symbol:   method assertThrows(java.lang.Class<X>)
+  location: class com.example.CounterTest
+[INFO] 2 errors
+[INFO] BUILD FAILURE
+[ERROR] Failed to execute goal compiler:testCompile on project counter: Compilation failure: Compilation failure:
+[ERROR] /w/CounterTest.java:[10,28] non-static method add(int,int) cannot be referenced
+[ERROR] /w/CounterTest.java:[25,9] cannot find symbol
+[ERROR]   symbol:   method assertThrows(java.lang.Class<X>)
+[ERROR]   location: class com.example.CounterTest
+[ERROR] -> [Help 1]
+[ERROR]
+[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.
+[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException
+"""
+
+
+def test_maven_failure_keeps_each_error_once_without_boilerplate():
+    condensed = project._condense_maven_output(MAVEN_COMPILE_FAILURE, passed=False)
+
+    assert condensed.count("non-static method add") == 1
+    assert condensed.count("cannot find symbol") == 1
+    assert "symbol:   method assertThrows" in condensed
+    assert "location: class com.example.CounterTest" in condensed
+    for noise in ("Help 1", "-e switch", "Failed to execute goal", "BUILD FAILURE"):
+        assert noise not in condensed
+
+
+def test_maven_failure_without_specific_errors_keeps_the_goal_failure():
+    log = (
+        "[ERROR] Failed to execute goal surefire:test on project p: "
+        "Cannot access central in offline mode -> [Help 1]\n"
+        "[ERROR] [Help 1] http://example.invalid\n"
+    )
+
+    condensed = project._condense_maven_output(log, passed=False)
+
+    assert "Cannot access central in offline mode" in condensed
+    assert "Help" not in condensed
+
+
+def test_maven_success_keeps_only_the_summary_and_falls_back_to_the_tail():
+    log = (
+        "[INFO] Running com.example.AppTest\n"
+        "[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n"
+        "[INFO] Total time: 1.0 s\n"
+        "[INFO] BUILD SUCCESS\n"
+    )
+    assert project._condense_maven_output(log, passed=True) == (
+        "[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS"
+    )
+    assert project._condense_maven_output("All green", passed=True) == "All green"
+
+
+NODE_ASSERTION_FAILURE = """\
+TAP version 13
+# Subtest: fails
+not ok 1 - fails
+  ---
+  duration_ms: 2.3
+  location: '/w/test/bad.test.js:3:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+
+    3 !== 4
+
+  code: 'ERR_ASSERTION'
+  stack: |-
+    TestContext.<anonymous> (file:///w/test/bad.test.js:3:30)
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# duration_ms 117.3
+"""
+
+
+def test_node_failure_keeps_name_location_and_message_but_not_the_stack():
+    condensed = project._condense_node_output(NODE_ASSERTION_FAILURE, passed=False)
+
+    assert "not ok 1 - fails" in condensed
+    assert "bad.test.js:3:1" in condensed
+    assert "3 !== 4" in condensed
+    assert "# fail 1" in condensed
+    for noise in ("TestContext", "duration_ms", "ERR_ASSERTION", "TAP version"):
+        assert noise not in condensed
+
+
+def test_node_load_error_keeps_the_stderr_reported_as_comments():
+    log = (
+        "TAP version 13\n"
+        "# file:///w/test/bad.test.js:3\n"
+        "# SyntaxError: Unexpected end of input\n"
+        "not ok 1 - /w/test/bad.test.js\n"
+        "  ---\n"
+        "  error: 'test failed'\n"
+        "  ...\n"
+        "# tests 1\n# pass 0\n# fail 1\n# duration_ms 40\n"
+    )
+
+    condensed = project._condense_node_output(log, passed=False)
+
+    assert "SyntaxError: Unexpected end of input" in condensed
+    assert "duration_ms" not in condensed
+
+
+def test_node_success_keeps_passing_names_and_totals():
+    log = (
+        "TAP version 13\n# Subtest: greet\nok 1 - greet\n  ---\n"
+        "  duration_ms: 1.7\n  ...\n1..1\n"
+        "# tests 1\n# suites 0\n# pass 1\n# fail 0\n# duration_ms 137\n"
+    )
+    assert project._condense_node_output(log, passed=True) == (
+        "ok 1 - greet\n# tests 1\n# pass 1\n# fail 0"
+    )
