@@ -1966,7 +1966,7 @@ wheels = [
 
 [[package]]
 name = "sumy"
-version = "0.15.0"
+version = "0.15.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "breadability" },
@@ -1975,9 +1975,9 @@ dependencies = [
     { name = "pycountry" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/69/76/235c9bafd9d5f0d0152bb28519eb05cc0a0c261d1924f4684ec473e9b286/sumy-0.15.0.tar.gz", hash = "sha256:168f4ba55432fa6faf2e564ce4e3764c25ccc84d94234853c12ffe575eea2f8b", size = 64803, upload-time = "2026-12-14T23:32:49.875Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/56/cb/11288e86ac3232b12154c95d0c3215be556b58c91706252345944c60ac32/sumy-0.15.2.tar.gz", hash = "sha256:1ecee1b85ea6217d138d41d1d46b6c978eb8d7ba1c96858664b672d3f307285e", size = 65741, upload-time = "2026-12-22T15:32:21.187Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/19/c7/1e5d68e261145081f5ea6d0f3905604684652dde0d1c9e0beb273ae0b449/sumy-0.15.0-py3-none-any.whl", hash = "sha256:b37abd3ecb03cc12f9ac6af503f471d09bdf6e68f614287caf9ad4eac78d1960", size = 72296, upload-time = "2026-12-14T23:32:49.018Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/a4/2c2e72c572565c0d46d295678e588d5905fdd5290c372a72608fe2e770c6/sumy-0.15.2-py3-none-any.whl", hash = "sha256:8713e8cc8b5ae2fa84b76c0498b3c0f84774e15ce7e469ebf49dbc78b6c8b54c", size = 73061, upload-time = "2026-12-22T15:32:20.072Z" },
 ]
 
 [[package]]
